@@ -3578,7 +3578,6 @@ _CLOUD_ASR_TIMEOUT = 30  # 云端 ASR 超时（秒）
 _CLOUD_ASR_DEFAULT_MODEL = "qwen3.8-omni-flash"
 _CLOUD_ASR_TRANSCRIBE_PROMPT = ("请逐字转写这段音频里说的话，只输出转写文本，"
                                 "不要解释、不要推理、不要加任何额外内容。")
-_CLOUD_INTENT_DEFAULT_MODEL = "gpt-4o-mini"
 # 0.2.62：/cloud_models 真测“哪个模型能听语音”用的探测参数。
 # 探测音频是一段 0.1 秒 16kHz 静音（不发用户真录音，只问模型
 # 接不接受音频输入）。单模型超时 10 秒，一次最多测 20 个候选。
@@ -3620,12 +3619,14 @@ def _cloud_fail_reason(exc):
 
 
 def _load_cloud_asr():
-    """读 data/cloud_asr.json（用户自填的通用云端 ASR/意图 key）。
+    """读 data/cloud_asr.json（用户自填的通用云端 ASR key）。
     字段：api_key（必填）、base_url（必填，和 key 同一家服务商的地址）、
-    asr_model（缺省 qwen3.8-omni-flash）、intent_model（缺省 gpt-4o-mini）。
-    文件不存在、JSON 坏了、api_key 为空、base_url 为空，都当未配置
-    （返回 None），桥回落到本地。每次 /voice 请求重读一次，换 key 不用重启桥。
-    绝不在日志里打 api_key，只记已配置/未配置这种状态。"""
+    asr_model（缺省 qwen3.8-omni-flash）。0.2.63：意图分类改用
+    asr_model，不再读单独的 intent_model（文件里即使还有这个字段
+    也忽略它）。文件不存在、JSON 坏了、api_key 为空、base_url 为空，
+    都当未配置（返回 None），桥回落到本地。每次 /voice 请求重读一次，
+    换 key 不用重启桥。绝不在日志里打 api_key，只记已配置/未配置
+    这种状态。"""
     try:
         cfg = json.loads(CLOUD_ASR_FILE.read_text(encoding="utf-8"))
     except Exception:
@@ -3648,12 +3649,10 @@ def _load_cloud_asr():
     if asr_model is not None and not isinstance(asr_model, str):
         asr_model = str(asr_model)
     asr_model = (asr_model or "").strip() or _CLOUD_ASR_DEFAULT_MODEL
-    intent_model = cfg.get("intent_model")
-    if intent_model is not None and not isinstance(intent_model, str):
-        intent_model = str(intent_model)
-    intent_model = (intent_model or "").strip() or _CLOUD_INTENT_DEFAULT_MODEL
+    # 0.2.63：意图分类直接用 asr_model（能听音频的模型本来就能读文字，
+    # 不再配第二个模型）；文件里残留的 intent_model 字段忽略。
     return {"api_key": api_key, "base_url": base_url,
-            "asr_model": asr_model, "intent_model": intent_model}
+            "asr_model": asr_model, "intent_model": asr_model}
 
 
 def _saved_asr_model():
@@ -5299,10 +5298,12 @@ def voice():
                                         "base_url": _form_base}
                 if _form_asr:
                     _LAST_FORM_CLOUD_CFG["asr_model"] = _form_asr
-                _form_intent = (request.form.get("cloud_intent_model") or "").strip() or _CLOUD_INTENT_DEFAULT_MODEL
+                # 0.2.63：意图分类直接用 asr_model，不再读单独的
+                # cloud_intent_model 表单字段（Web88 上已去掉那一栏）。
+                _asr = _form_asr or _saved_asr_model() or _CLOUD_ASR_DEFAULT_MODEL
                 cloud_cfg = {"api_key": _form_key, "base_url": _form_base,
-                             "asr_model": _form_asr or _saved_asr_model() or _CLOUD_ASR_DEFAULT_MODEL,
-                             "intent_model": _form_intent}
+                             "asr_model": _asr,
+                             "intent_model": _asr}
                 log.info("[agent-office] cloud cfg: from Web88 form")
         else:
             cloud_cfg = _load_cloud_asr()
@@ -5652,14 +5653,25 @@ def _probe_audio_model(cfg, model, wav_b64):
 @app.route("/cloud_models", methods=["GET"])
 def cloud_models():
     """拉取服务商的模型列表并真测哪个能听语音（0.2.62 升级，
-    插件 UI 的“检测可用模型”按钮调它）：
-    用最近一次 /voice 请求里 Web88 表单发来的 key+base_url（内存），
-    没有就用 data/cloud_asr.json 里的。先调服务商 /models 拿列表；
-    再对候选模型逐个发一次极小静音音频试音频输入，一个一个来，
-    失败就记原因跳过，不卡住整个检测。只把能听的放进 audio_models，
-    同时保留 models 全列表、default、saved；details 给每个被测模型
-    一句简短结论，方便排错。绝不返回 key。失败返回空列表与原因。"""
-    cfg = _LAST_FORM_CLOUD_CFG or _load_cloud_asr()
+    插件 UI 的“检测可用模型”按钮调它；0.2.63：音箱 Web88 的
+    “检测可用模型” action 也调它，key 和地址用请求头
+    X-Cloud-Api-Key / X-Cloud-Base-Url 传，不放 URL 里，免得进日志）：
+    优先用请求头里的 key+base_url（并记进 _LAST_FORM_CLOUD_CFG，
+    下次不用再传）；没有就用最近一次 /voice 请求里 Web88 表单发来
+    的（内存），再没有就用 data/cloud_asr.json 里的。先调服务商
+    /models 拿列表；再对候选模型逐个发一次极小静音音频试音频输入，
+    一个一个来，失败就记原因跳过，不卡住整个检测。只把能听的放进
+    audio_models，同时保留 models 全列表、default、saved；details
+    给每个被测模型一句简短结论，方便排错。绝不返回 key。失败返回
+    空列表与原因。"""
+    global _LAST_FORM_CLOUD_CFG
+    _hdr_key = (request.headers.get("X-Cloud-Api-Key") or "").strip()
+    _hdr_base = (request.headers.get("X-Cloud-Base-Url") or "").strip().rstrip("/")
+    if _hdr_key and _hdr_base:
+        _LAST_FORM_CLOUD_CFG = {"api_key": _hdr_key, "base_url": _hdr_base}
+        cfg = _LAST_FORM_CLOUD_CFG
+    else:
+        cfg = _LAST_FORM_CLOUD_CFG or _load_cloud_asr()
     saved = _saved_asr_model()
     if cfg is None:
         return jsonify({"ok": False, "models": [], "audio_models": [],
@@ -5706,7 +5718,7 @@ def cloud_models():
 @app.route("/cloud_model", methods=["POST"])
 def cloud_model():
     """保存用户在插件 UI 里选的云端语音识别模型到 data/cloud_asr.json
-    的 asr_model 字段（保留文件里已有的 key/base_url/intent_model，
+    的 asr_model 字段（保留文件里已有的 key/base_url，
     没有文件就新建一个只含 asr_model 的）。下次 /voice 请求就用它，
     不用重启桥。只存模型名，不存 key。"""
     data = request.get_json(silent=True) or {}
