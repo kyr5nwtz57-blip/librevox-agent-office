@@ -22,7 +22,7 @@
 # LX06-EXTENSION-BEGIN
 # {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址","type":"text","placeholder":"http://192.168.1.10:8090","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，0/留空=不限）","type":"number","min":0,"format":"integer","placeholder":"0 或留空为无兜底，只靠静音停"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（0/留空=不停）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词）","type":"text","format":"words","default":"说完了","maxBytes":32},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（留空关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端语音识别 Key","type":"password","placeholder":"sk-...，留空用本地识别","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（必填）","type":"text","placeholder":"必填，和 key 同一家服务商的地址，如 https://api.openai.com/v1","maxBytes":128},{"name":"cloud_asr_model","env":"AGENT_CLOUD_ASR_MODEL","label":"语音识别模型（选填）","type":"text","placeholder":"留空用 qwen3.8-omni-flash","maxBytes":128},{"name":"cloud_asr_model_pick","env":"AGENT_CLOUD_ASR_MODEL_PICK","label":"语音识别模型（下拉选）","type":"select","dynamic":true,"default":"qwen3.8-omni-flash","options":["qwen3.8-omni-flash"],"maxBytes":128}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_asr_model","cloud_asr_model_pick"]},{"id":"detect_models","label":"检测可用模型","fields":["bridge_url","cloud_api_key","cloud_base_url"]}]}
 # LX06-EXTENSION-END
-# LX06-RELEASE: LibreVox-Agent-Office-0.2.63
+# LX06-RELEASE: LibreVox-Agent-Office-0.2.64
 
 set -u
 umask 077
@@ -325,10 +325,10 @@ detect_models() {
     _bridge=$(printf '%s' "$_in" | sed -n 's/.*"bridge_url":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     _key=$(printf '%s' "$_in" | sed -n 's/.*"cloud_api_key":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     _base=$(printf '%s' "$_in" | sed -n 's/.*"cloud_base_url":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-    [ -n "$_bridge" ] || { printf '{"message":"请先填桥接地址。"}'; return 0; }
-    [ -n "$_key" ] || { printf '{"message":"请先填云端语音识别 Key。"}'; return 0; }
-    [ -n "$_base" ] || { printf '{"message":"请先填云端地址。"}'; return 0; }
-    _resp=$(curl -fsS -m 60 -H "X-Cloud-Api-Key: $_key" -H "X-Cloud-Base-Url: $_base" "$_bridge/cloud_models" 2>/dev/null) || { printf '{"message":"检测失败：桥接无响应，请确认电脑上的服务在运行。"}'; return 0; }
+    [ -n "$_bridge" ] || { printf '{"message":"请先填桥接地址。"}\n'; return 0; }
+    [ -n "$_key" ] || { printf '{"message":"请先填云端语音识别 Key。"}\n'; return 0; }
+    [ -n "$_base" ] || { printf '{"message":"请先填云端地址。"}\n'; return 0; }
+    _resp=$(curl -fsS -m 60 -H "X-Cloud-Api-Key: $_key" -H "X-Cloud-Base-Url: $_base" "$_bridge/cloud_models" 2>/dev/null) || { printf '{"message":"检测失败：桥接无响应，请确认电脑上的服务在运行。"}\n'; return 0; }
     _audio=$(printf '%s' "$_resp" | sed -n 's/.*"audio_models":[[:space:]]*\[\([^]]*\)\].*/\1/p')
     _opts=""; _n=0
     _old_ifs="$IFS"; IFS=','
@@ -343,14 +343,14 @@ detect_models() {
     done
     IFS="$_old_ifs"
     if [ -n "$_opts" ]; then
-        printf '{"options":{"cloud_asr_model_pick":[%s]},"message":"检测到 %s 个支持语音的模型，请在下拉里选一个，再点保存。"}' "$_opts" "$_n"
+        printf '{"options":{"cloud_asr_model_pick":[%s]},"message":"检测到 %s 个支持语音的模型，请在下拉里选一个，再点保存。"}\n' "$_opts" "$_n"
     else
         _err=$(printf '%s' "$_resp" | sed -n 's/.*"error":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
         if [ -n "$_err" ]; then
             _err_e=$(printf '%s' "$_err" | sed 's/\\/\\\\/g; s/"/\\"/g')
-            printf '{"message":"未检测到支持语音的模型：%s"}' "$_err_e"
+            printf '{"message":"未检测到支持语音的模型：%s"}\n' "$_err_e"
         else
-            printf '{"message":"未检测到支持语音的模型，请确认 key 和地址，或在上方手动填写模型名。"}'
+            printf '{"message":"未检测到支持语音的模型，请确认 key 和地址，或在上方手动填写模型名。"}\n'
         fi
     fi
     return 0
