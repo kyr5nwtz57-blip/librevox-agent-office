@@ -3579,6 +3579,15 @@ _CLOUD_ASR_DEFAULT_MODEL = "qwen3.8-omni-flash"
 _CLOUD_ASR_TRANSCRIBE_PROMPT = ("请逐字转写这段音频里说的话，只输出转写文本，"
                                 "不要解释、不要推理、不要加任何额外内容。")
 _CLOUD_INTENT_DEFAULT_MODEL = "gpt-4o-mini"
+# 0.2.62：/cloud_models 真测“哪个模型能听语音”用的探测参数。
+# 探测音频是一段 0.1 秒 16kHz 静音（不发用户真录音，只问模型
+# 接不接受音频输入）。单模型超时 10 秒，一次最多测 20 个候选。
+_CLOUD_AUDIO_PROBE_TIMEOUT = 10
+_CLOUD_AUDIO_PROBE_MAX = 20
+# 候选名关键词（不区分大小写）：名字里带这些词的模型优先测。
+# 再加当前 saved 与 default 模型（即使名字不带关键词也测）。
+_CLOUD_AUDIO_NAME_HINTS = ("omni", "audio", "whisper", "speech",
+                            "realtime", "voice")
 
 # 最近一次 /voice 请求里 Web88 表单发来的云端配置（key+base_url），只记
 # 内存，不落盘、不写日志。GET /cloud_models 用它拉取服务商的模型列表；
@@ -5280,11 +5289,19 @@ def voice():
                          "cloud disabled")
             else:
                 global _LAST_FORM_CLOUD_CFG
+                # 0.2.62：语音识别模型也可以在 Web88 里换（cloud_asr_model
+                # 表单字段），表单带了就优先用它；不带就沿用插件 UI 保存的
+                # asr_model，没有就用缺省 qwen。服务商没有 qwen 也能用。
+                # 表单的模型也记进 _LAST_FORM_CLOUD_CFG，方便 /cloud_models
+                # 用同一份 key。绝不在日志里打 key。
+                _form_asr = (request.form.get("cloud_asr_model") or "").strip()
                 _LAST_FORM_CLOUD_CFG = {"api_key": _form_key,
                                         "base_url": _form_base}
+                if _form_asr:
+                    _LAST_FORM_CLOUD_CFG["asr_model"] = _form_asr
                 _form_intent = (request.form.get("cloud_intent_model") or "").strip() or _CLOUD_INTENT_DEFAULT_MODEL
                 cloud_cfg = {"api_key": _form_key, "base_url": _form_base,
-                             "asr_model": _saved_asr_model() or _CLOUD_ASR_DEFAULT_MODEL,
+                             "asr_model": _form_asr or _saved_asr_model() or _CLOUD_ASR_DEFAULT_MODEL,
                              "intent_model": _form_intent}
                 log.info("[agent-office] cloud cfg: from Web88 form")
         else:
@@ -5577,16 +5594,76 @@ def harness():
     return jsonify({"ok": True, "default": AGENT_HARNESS, "harnesses": items})
 
 
+def _audio_candidate_models(ids, saved, default):
+    """从服务商模型列表里筛出值得测“能不能听语音”的候选。
+    当前 saved 与 default 模型一定被测（先加，保证不被名额挤掉）；
+    再加名字含 omni/audio/whisper/speech/realtime/voice（不区分
+    大小写）的。去重、保序，最多 _CLOUD_AUDIO_PROBE_MAX 个。
+    绝不全量测 181 个。"""
+    cands = []
+    seen = set()
+
+    def _add(m):
+        if m and m not in seen:
+            seen.add(m)
+            cands.append(m)
+    _add(saved)
+    _add(default)
+    for m in ids or []:
+        _low = str(m).lower()
+        if any(h in _low for h in _CLOUD_AUDIO_NAME_HINTS):
+            _add(str(m))
+    return cands[:_CLOUD_AUDIO_PROBE_MAX]
+
+
+def _probe_audio_model(cfg, model, wav_b64):
+    """试一个模型能不能听语音：发一段 0.1 秒静音 WAV（input_audio），
+    temperature 0，max_tokens 1，只问接不接受音频输入，不做真转写。
+    返回 (supports, note)：200 接受算能听；400 明确不支持音频算
+    不能听；其余按原因记一句，调用方跳过、不卡住整个检测。
+    绝不记 api_key 到日志。"""
+    body = {"model": model, "temperature": 0, "max_tokens": 1,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": _CLOUD_ASR_TRANSCRIBE_PROMPT},
+                {"type": "input_audio",
+                 "input_audio": {"data": wav_b64, "format": "wav"}}]}]}
+    req = urllib.request.Request(
+        _api_url(cfg["base_url"], "/chat/completions"),
+        data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"content-type": "application/json",
+                 "Authorization": "Bearer " + cfg["api_key"]})
+    try:
+        with urllib.request.urlopen(req,
+                                    timeout=_CLOUD_AUDIO_PROBE_TIMEOUT) as resp:
+            resp.read()
+        return True, "能听语音"
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            return False, "不支持音频输入（400）"
+        if e.code == 404:
+            return False, "模型不存在（404）"
+        if e.code == 401:
+            return False, "未授权（401），key 或地址不对"
+        return False, f"HTTP {e.code}"
+    except Exception as e:
+        return False, _cloud_fail_reason(e)
+
+
 @app.route("/cloud_models", methods=["GET"])
 def cloud_models():
-    """拉取服务商的模型列表（插件 UI 的“检测可用模型”按钮调它）：
+    """拉取服务商的模型列表并真测哪个能听语音（0.2.62 升级，
+    插件 UI 的“检测可用模型”按钮调它）：
     用最近一次 /voice 请求里 Web88 表单发来的 key+base_url（内存），
-    没有就用 data/cloud_asr.json 里的。只返回模型 id 列表、缺省模型与
-    已保存的模型，绝不返回 key。失败返回空列表与原因。"""
+    没有就用 data/cloud_asr.json 里的。先调服务商 /models 拿列表；
+    再对候选模型逐个发一次极小静音音频试音频输入，一个一个来，
+    失败就记原因跳过，不卡住整个检测。只把能听的放进 audio_models，
+    同时保留 models 全列表、default、saved；details 给每个被测模型
+    一句简短结论，方便排错。绝不返回 key。失败返回空列表与原因。"""
     cfg = _LAST_FORM_CLOUD_CFG or _load_cloud_asr()
     saved = _saved_asr_model()
     if cfg is None:
-        return jsonify({"ok": False, "models": [],
+        return jsonify({"ok": False, "models": [], "audio_models": [],
+                        "details": {},
                         "default": _CLOUD_ASR_DEFAULT_MODEL,
                         "saved": saved,
                         "error": "未配云端 key：请先在 Web88 配好 key 与地址"
@@ -5598,7 +5675,8 @@ def cloud_models():
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception as e:
-        return jsonify({"ok": False, "models": [],
+        return jsonify({"ok": False, "models": [], "audio_models": [],
+                        "details": {},
                         "default": _CLOUD_ASR_DEFAULT_MODEL,
                         "saved": saved,
                         "error": _cloud_fail_reason(e)})
@@ -5606,7 +5684,21 @@ def cloud_models():
     for m in data.get("data") or []:
         if isinstance(m, dict) and m.get("id"):
             ids.append(str(m["id"]))
+    # 0.1 秒 16kHz 静音：1600 个采样 × 2 字节，全 0。只测接不接受
+    # 音频输入，不发用户真录音。一次生成，多模型共用。
+    _silent_wav = _pcm_to_wav_bytes(b"\x00\x00" * 1600)
+    _silent_b64 = base64.b64encode(_silent_wav).decode("ascii")
+    audio_models = []
+    details = {}
+    for _m in _audio_candidate_models(ids, saved, _CLOUD_ASR_DEFAULT_MODEL):
+        _ok, _note = _probe_audio_model(cfg, _m, _silent_b64)
+        details[_m] = _note
+        if _ok:
+            audio_models.append(_m)
+    log.info(f"[agent-office] cloud models: {len(ids)} listed, "
+             f"{len(audio_models)} support audio")
     return jsonify({"ok": True, "models": ids,
+                    "audio_models": audio_models, "details": details,
                     "default": _CLOUD_ASR_DEFAULT_MODEL,
                     "saved": saved, "error": ""})
 

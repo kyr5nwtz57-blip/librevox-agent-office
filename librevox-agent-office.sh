@@ -20,9 +20,9 @@
 # 注意：# LX06-RESIDENT: on 只是 Web88 的显示标记，不启动任何进程；
 # 真正的开机拉起靠常驻名单 + init.sh 托管块（见 ensure_resident）。
 # LX06-EXTENSION-BEGIN
-# {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址","type":"text","placeholder":"http://192.168.1.10:8090","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，0/留空=不限）","type":"number","min":0,"format":"integer","placeholder":"0 或留空为无兜底，只靠静音停"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（0/留空=不停）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词）","type":"text","format":"words","default":"说完了","maxBytes":32},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（留空关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端语音识别 Key","type":"password","placeholder":"sk-...，留空用本地识别","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（必填）","type":"text","placeholder":"必填，和 key 同一家服务商的地址，如 https://api.openai.com/v1","maxBytes":128},{"name":"cloud_intent_model","env":"AGENT_CLOUD_INTENT_MODEL","label":"意图小模型（选填）","type":"text","placeholder":"gpt-4o-mini","maxBytes":64}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_intent_model"]}]}
+# {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址","type":"text","placeholder":"http://192.168.1.10:8090","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，0/留空=不限）","type":"number","min":0,"format":"integer","placeholder":"0 或留空为无兜底，只靠静音停"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（0/留空=不停）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词）","type":"text","format":"words","default":"说完了","maxBytes":32},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（留空关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端语音识别 Key","type":"password","placeholder":"sk-...，留空用本地识别","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（必填）","type":"text","placeholder":"必填，和 key 同一家服务商的地址，如 https://api.openai.com/v1","maxBytes":128},{"name":"cloud_intent_model","env":"AGENT_CLOUD_INTENT_MODEL","label":"意图小模型（选填）","type":"text","placeholder":"gpt-4o-mini","maxBytes":64},{"name":"cloud_asr_model","env":"AGENT_CLOUD_ASR_MODEL","label":"语音识别模型（选填）","type":"text","placeholder":"留空用 qwen3.8-omni-flash","maxBytes":128}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_intent_model","cloud_asr_model"]}]}
 # LX06-EXTENSION-END
-# LX06-RELEASE: LibreVox-Agent-Office-0.2.55
+# LX06-RELEASE: LibreVox-Agent-Office-0.2.62
 
 set -u
 umask 077
@@ -346,6 +346,7 @@ if [ "${1:-}" = --agent-run ]; then
     CLOUD_API_KEY="${AGENT_CLOUD_API_KEY:-}"
     CLOUD_BASE_URL="${AGENT_CLOUD_BASE_URL:-}"
     CLOUD_INTENT_MODEL="${AGENT_CLOUD_INTENT_MODEL:-}"
+    CLOUD_ASR_MODEL="${AGENT_CLOUD_ASR_MODEL:-}"
     [ -n "$URL" ] || { log '未设置桥接地址，请在 Web88 扩展中填写电脑的局域网地址。'; say '请先在设置里填写桥接地址。'; exit 0; }
     # 播报要主动推才有意义：把桥接地址写到共享文件，并确保常驻监听在跑。
     # 监听后台每 5 秒取待播报、桌面任务一做完音箱就念，不用等用户喊醒。
@@ -477,7 +478,7 @@ if [ "${1:-}" = --agent-run ]; then
         # 录音已收到：先给一句正面回应，让用户知道正在处理，而不是空白等待。
         say '收到，正在处理'
         rm -f "$OUT" "$HDR"
-        if ! curl -fsS -m 300 -D "$HDR" -F "audio=@$REC" -F "end_word=$ENDW" -F "cloud_api_key=$CLOUD_API_KEY" -F "cloud_base_url=$CLOUD_BASE_URL" -F "cloud_intent_model=$CLOUD_INTENT_MODEL" -F "round=$ROUND" "$URL/voice" -o "$OUT" 2>/dev/null; then
+        if ! curl -fsS -m 300 -D "$HDR" -F "audio=@$REC" -F "end_word=$ENDW" -F "cloud_api_key=$CLOUD_API_KEY" -F "cloud_base_url=$CLOUD_BASE_URL" -F "cloud_intent_model=$CLOUD_INTENT_MODEL" -F "cloud_asr_model=$CLOUD_ASR_MODEL" -F "round=$ROUND" "$URL/voice" -o "$OUT" 2>/dev/null; then
             log '桥接无响应，请确认电脑上的桥接服务在运行。'
             say '电脑上的服务没有响应，请确认电脑开着并且服务在运行。'
             exit 0
