@@ -1,0 +1,503 @@
+#!/bin/sh
+# LX06-AUDIO-MODE: cloud-e2e
+# LX06-LOCALWAKEUP: on
+# LX06-LOCAL-ADMISSION: epoch-v1
+# LX06-OFFICIALWAKEUP: on
+# 小爱通道唤醒词=小黑出来,叫小黑干活
+# LX06-SETTINGS: official_wake
+# LX06-RUN: root
+# LX06-RESIDENT: on
+# LibreVox Agent Office：唤醒小爱后说通道词（如“小黑出来”），对音箱说话，
+# 电脑上的 Claude Code 接到后处理，音箱用官方 TTS（mibrain）念出回答。
+# 桥接跑在局域网电脑上（Windows/Mac），本地 ASR，不走云端、不走中央服务器。
+# 每轮：录音 -> POST /voice -> 官方 TTS 念回答。agent 问问题时（phase=ask），
+# 再录一轮用户回答续接，最多 3 轮。
+# 本文件同时是常驻播报监听：无参数或带 --listener 运行时进入监听模式，
+# 后台每 5 秒取桥上待播报、桌面任务一做完音箱就念，不用等用户喊醒。
+# 开机自启靠 webd 的常驻名单（/data/lx06/keeper/resident → /data/init.sh
+# 托管块 → keeper 在开机时以无参数拉起本脚本）；本脚本每次跑语音或进监听
+# 时都会把自己登记进名单（ensure_resident），传一个脚本就够了。
+# 注意：# LX06-RESIDENT: on 只是 Web88 的显示标记，不启动任何进程；
+# 真正的开机拉起靠常驻名单 + init.sh 托管块（见 ensure_resident）。
+# LX06-EXTENSION-BEGIN
+# {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址","type":"text","placeholder":"http://192.168.1.10:8090","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，0/留空=不限）","type":"number","min":0,"format":"integer","placeholder":"0 或留空为无兜底，只靠静音停"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（0/留空=不停）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词）","type":"text","format":"words","default":"说完了","maxBytes":32},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（留空关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端语音识别 Key","type":"password","placeholder":"sk-...，留空用本地识别","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（必填）","type":"text","placeholder":"必填，和 key 同一家服务商的地址，如 https://api.openai.com/v1","maxBytes":128},{"name":"cloud_intent_model","env":"AGENT_CLOUD_INTENT_MODEL","label":"意图小模型（选填）","type":"text","placeholder":"gpt-4o-mini","maxBytes":64}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_intent_model"]}]}
+# LX06-EXTENSION-END
+# LX06-RELEASE: LibreVox-Agent-Office-0.2.55
+
+set -u
+umask 077
+SETTINGS=/usr/lib/lx06/script-settings
+BASE=/data/lx06/agent-office
+LOG=/data/lx06/logs/agent-office.log
+logfile=$LOG
+LOCK=/tmp/agent-office-busy.lock
+# 监听模式的路径（与旧的 librevox-broadcast-listener.sh 完全一致，
+# 日志仍单独写 broadcast-listener.log，不和 agent-office.log 混在一起）。
+LIS_LOG=/data/lx06/logs/broadcast-listener.log
+LIS_URL_FILE=/data/lx06/agent-office/bridge_url
+LIS_PIDFILE=/tmp/broadcast-listener.pid
+LIS_FOUND=/tmp/bridge-found.txt
+
+log() { mkdir -p /data/lx06/logs; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+# 官方 TTS 念一句（mibrain）。文本先做 JSON 转义（反斜杠、引号、换行），
+# 再调 ubus；失败不阻塞。
+# ubus 调完立刻返回，不等念完（实测 5 字 0.24 秒就回，mp3 路径已生成，
+# 播放是异步的）；念完之前绝不能录音，否则会把 agent 自己的报告录进去、
+# 又发回给 agent 执行（回路）。所以这里真等 TTS 播完再返回：每 0.5 秒查
+# 一次 mediaplayer 的播放状态（ubus call mediaplayer
+# player_get_play_status，info 里 status 1=在播、0=空闲；实测 12 字约
+# 2.5–3 秒，状态 1 持续到播完才回 0），看到播完就返回；最长等字数/4+10
+# 秒兜底，超时也继续，不死等。
+# 注意：刚调完 TTS 时播放器可能还没起（合成要一点时间），所以前 2 秒
+# 即使状态是 0 也继续等；2 秒后仍没见过在播，就当播完了（极短句或播放
+# 失败），不再多等。字数只用来算兜底上限，不再直接 sleep 猜时长。
+# 旧算法（字数/4+2 秒）估不准：估短了，录音在 TTS 没播完时就开始，用户
+# 等 TTS 播完才开口，静音检测攒够 3 秒就把录音掐了，录到空的——这就是
+# 之前录音反覆丢的疑似原因。
+say() {
+    [ -n "${1:-}" ] || return 0
+    _t=$(printf '%s' "$1" | tr '\n\r' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    [ -n "$_t" ] || return 0
+    # ubus 调完立刻返回，不等念完；失败以前是 || : 静默吞掉，日志里看
+    # 着正常、实际没出声（压力测试第 1 条）。记下返回码，没播出来就告警。
+    _ubus_rc=0
+    ubus -t 30 call mibrain text_to_speech "{\"text\":\"$_t\",\"play\":1,\"save\":0}" >/dev/null 2>&1 || _ubus_rc=$?
+    _n=$(printf '%s' "$1" | wc -m)
+    _max=$(( _n / 4 + 10 ))
+    _i=0; _seen=0
+    while [ "$_i" -lt $(( _max * 2 )) ]; do
+        sleep 0.5
+        _i=$((_i + 1))
+        if ubus call mediaplayer player_get_play_status 2>/dev/null | tr -d '\\' | grep -q '"status": 1'; then
+            _seen=1
+        elif [ "$_seen" = 1 ]; then
+            break
+        elif [ "$_i" -ge 4 ]; then
+            break
+        fi
+    done
+    log "TTS 等待：$(( _i / 2 )) 秒（$_n 字，见过在播：$_seen，ubus 返回：$_ubus_rc）"
+    # 较长的句子（>6 字，正常要播 2 秒以上）却一次都没见过在播，
+    # 很可能根本没出声——记一句警告，下次再有人说没听到，先看这行。
+    # 短句（“请讲”2 字）播得太快、0.5 秒轮询可能一次都抓不到，不告警。
+    if [ "$_seen" = 0 ] && [ "$_n" -gt 6 ]; then
+        log "警告：TTS 可能没出声（ubus 返回 $_ubus_rc，从未见过在播）"
+    fi
+}
+
+# 从 curl 存下的 header 文件里取一个 header 的值（去回车、去前后空白）。
+hdr() {
+    [ -f "${2:-}" ] || return 0
+    grep -i "^$1:" "$2" 2>/dev/null | head -1 | tr -d '\r' | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# 录音静音自动停：取文件尾部 0.5 秒音频的峰值（绝对值最大采样）。
+# $1=文件，$2=头部跳过字节（wav=44，raw=0）。文件不足 0.5 秒+头部时返回 0。
+# 首选 od -An -v -t d2；但 BusyBox 的 od 可能不支持 -t（真机上曾测出峰值 0，
+# 实际录音文件峰值 9960），所以 od 没输出或全 0 时改用 hexdump 重测；
+# 两种办法都取不到输出时返回空（测不出来），调用方按“未知”处理，不要拿 0 冒充。
+# 只用 tail/od/hexdump/awk，音箱上都有。
+rec_peak() {
+    _f=$1; _skip=${2:-0}
+    _sz=$(ls -l "$_f" 2>/dev/null | awk '{print $5}')
+    [ -n "$_sz" ] || { echo 0; return 0; }
+    [ "$_sz" -gt $((_skip + 16000)) ] || { echo 0; return 0; }
+    _pk=$(tail -c 16000 "$_f" 2>/dev/null | od -An -v -t d2 2>/dev/null | awk '{for(i=1;i<=NF;i++){v=$i; if(v<0)v=-v; if(v>m)m=v}} END{if(NR>0)print m+0}')
+    if [ -z "$_pk" ] || [ "$_pk" -eq 0 ]; then
+        _pk2=$(tail -c 16000 "$_f" 2>/dev/null | hexdump -v -e '1/2 "%d\n"' 2>/dev/null | awk '{v=$1; if(v<0)v=-v; if(v>m)m=v} END{if(NR>0)print m+0}')
+        if [ -n "$_pk2" ]; then
+            _pk=$_pk2
+        elif [ -n "$_pk" ]; then
+            # hexdump 也没输出，但 od 至少输出过（全 0 是真静音），信 od 的 0
+            _pk="0"
+        else
+            _pk=""
+        fi
+    fi
+    printf '%s' "$_pk"
+    [ -n "$_pk" ]
+}
+
+# 录音诊断：取整段文件的峰值（绝对值最大采样），只写日志、不念出来。
+# $1=文件，$2=头部跳过字节（wav=44，raw=0）。
+# 测量办法与 rec_peak 相同（od 首选、hexdump 重测、都取不到返回空）；
+# 跳过头部不用 tail -c "+N"（BusyBox 的 +N 写法不可靠），改按字节数取尾部。
+rec_peak_all() {
+    _f=$1; _skip=${2:-0}
+    [ -f "$_f" ] || { echo 0; return 0; }
+    _sz=$(ls -l "$_f" 2>/dev/null | awk '{print $5}')
+    [ -n "$_sz" ] || { echo 0; return 0; }
+    _rem=$((_sz - _skip))
+    [ "$_rem" -gt 0 ] || { echo 0; return 0; }
+    _pk=$(tail -c "$_rem" "$_f" 2>/dev/null | od -An -v -t d2 2>/dev/null | awk '{for(i=1;i<=NF;i++){v=$i; if(v<0)v=-v; if(v>m)m=v}} END{if(NR>0)print m+0}')
+    if [ -z "$_pk" ] || [ "$_pk" -eq 0 ]; then
+        _pk2=$(tail -c "$_rem" "$_f" 2>/dev/null | hexdump -v -e '1/2 "%d\n"' 2>/dev/null | awk '{v=$1; if(v<0)v=-v; if(v>m)m=v} END{if(NR>0)print m+0}')
+        if [ -n "$_pk2" ]; then
+            _pk=$_pk2
+        elif [ -n "$_pk" ]; then
+            # hexdump 也没输出，但 od 至少输出过（全 0 是真静音），信 od 的 0
+            _pk="0"
+        else
+            _pk=""
+        fi
+    fi
+    printf '%s' "$_pk"
+    [ -n "$_pk" ]
+}
+
+# 录音后记一行整段峰值；峰值 <500 再多记一句警告（可能没录到人声）。
+# $1=文件，$2=头部跳过字节（wav=44，raw=0）。只写日志。
+# 测不出来时记“峰值：未知”，不要记 0 误导（0 会让人以为 mic 没收到声）。
+# 0.2.48 起多记一行诊断：od 与 hexdump 各自的返回值都写出来。0.2.45 加了
+# hexdump 回落，但 16:53 那次 8 秒就静音停，怀疑 od 误报；下次再误停，
+# 看这两行就知道是哪一边在撒谎（od 全 0 但 hexdump 有值 = od 不准）。
+log_rec_peak() {
+    _pk=$(rec_peak_all "$1" "${2:-0}")
+    log_rec_peak_debug "$1" "${2:-0}"
+    if [ -z "$_pk" ]; then
+        log "录音峰值：未知（测不出来）"
+        return 0
+    fi
+    log "录音峰值：$_pk"
+    [ "$_pk" -lt 500 ] && log "警告：峰值过低，可能没录到人声"
+    return 0
+}
+
+# 诊断：同一段录音分别用 od 与 hexdump 各测一次峰值，两个值都记日志。
+# 只写日志，不参与停录判断；与 rec_peak/rec_peak_all 的回落逻辑无关，
+# 纯粹为了下次误停时能对上账。
+log_rec_peak_debug() {
+    _f=$1; _skip=${2:-0}
+    [ -f "$_f" ] || return 0
+    _sz=$(ls -l "$_f" 2>/dev/null | awk '{print $5}')
+    [ -n "$_sz" ] || return 0
+    _rem=$((_sz - _skip))
+    [ "$_rem" -gt 0 ] || return 0
+    _od=$(tail -c "$_rem" "$_f" 2>/dev/null | od -An -v -t d2 2>/dev/null | awk '{for(i=1;i<=NF;i++){v=$i; if(v<0)v=-v; if(v>m)m=v}} END{if(NR>0)print m+0}')
+    _hx=$(tail -c "$_rem" "$_f" 2>/dev/null | hexdump -v -e '1/2 "%d\n"' 2>/dev/null | awk '{v=$1; if(v<0)v=-v; if(v>m)m=v} END{if(NR>0)print m+0}')
+    log "录音峰值诊断：od=${_od:-空} hexdump=${_hx:-空}"
+}
+
+# 等一轮录音结束：停录条件由 Web88 的两个配置决定（0.2.49 起）：
+# 静音停录秒数（SILENCE_SECS，缺省 3）：开口后连续静默这么多秒就停；
+# 0/留空 = 不用静音停录。最长录音时长（SECS，缺省不限）：到时就停；
+# 0/留空 = 不限时，内部 7200 秒防死循环，撞到不报“到时”。
+# 两项都 0/留空时用缺省（静音 3 秒、限时 120 秒），见 --agent-run。
+# $1=录音进程 pid，$2=录音文件，$3=头部跳过字节（wav=44，raw=0）。
+# 停的原因写进 _stop_reason（到时/静音停/进程退出/超长兜底）。
+# 阈值 2500：真机底噪峰值约 1000–1500、人声峰值 6180–12240，取中间偏灵敏。
+# 没开口之前不因静音停（避免一开始就停），只按最长时长或结束词停。
+# 静音秒数×2 次采样才停：用户语速/指令不一、可能说两遍中间隔几秒，1.5 秒太短会截断。
+wait_rec_done() {
+    _rp=$1; _rf=$2; _rs=${3:-0}
+    _stop_reason="到时"
+    _spoken=0; _quiet=0; _elapsed=0
+    _silence_secs=${SILENCE_SECS:-3}
+    _secs=${SECS:-120}
+    _quiet_need=$((_silence_secs * 2))
+    if [ "$_secs" -gt 0 ]; then
+        _limit=$((_secs * 2))
+    else
+        _limit=$((7200 * 2))
+    fi
+    while [ "$_elapsed" -lt "$_limit" ]; do
+        sleep 0.5
+        _elapsed=$((_elapsed + 1))
+        kill -0 "$_rp" 2>/dev/null || { _stop_reason="进程退出"; break; }
+        _pk=$(rec_peak "$_rf" "$_rs")
+        if [ "${_pk:-0}" -ge 2500 ]; then
+            _spoken=1; _quiet=0
+        elif [ "$_spoken" = 1 ] && [ "$_quiet_need" -gt 0 ]; then
+            _quiet=$((_quiet + 1))
+            if [ "$_quiet" -ge "$_quiet_need" ]; then _stop_reason="静音停"; break; fi
+        fi
+    done
+    if [ "$_stop_reason" = "到时" ] && [ "$_secs" -le 0 ]; then
+        _stop_reason="超长兜底"
+    fi
+    kill "$_rp" 2>/dev/null; wait "$_rp" 2>/dev/null
+}
+
+# ---- 监听模式 ----
+lis_log() { mkdir -p /data/lx06/logs 2>/dev/null; printf '%s [broadcast-listener] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LIS_LOG" 2>/dev/null || true; }
+
+# 扫本网段找桥（DHCP 换 IP 后自愈）：拿音箱自己的 IP 推出网段，
+# 并行探 8090/health，找到就写回共享文件。只在存的地址连不上时才跑。
+find_bridge() {
+    _sip=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | head -1 | cut -d/ -f1)
+    _pre=$(printf '%s' "$_sip" | cut -d. -f1-3)
+    [ -n "$_pre" ] || _pre="192.168.1"
+    rm -f "$LIS_FOUND"
+    _jobs=0
+    _i=2
+    while [ "$_i" -le 254 ]; do
+        ( curl -fsS -m 1 "http://$_pre.$_i:8090/health" -o /dev/null 2>/dev/null && printf '%s' "http://$_pre.$_i:8090" > "$LIS_FOUND" ) &
+        _jobs=$((_jobs+1))
+        if [ "$_jobs" -ge 30 ]; then wait; _jobs=0; fi
+        _i=$((_i+1))
+    done
+    wait
+    if [ -s "$LIS_FOUND" ]; then
+        _nb=$(cat "$LIS_FOUND" 2>/dev/null | tr -d ' \t\r\n')
+        [ -n "$_nb" ] && printf '%s' "$_nb" > "$LIS_URL_FILE" 2>/dev/null && lis_log "桥地址变了，自动找回：$_nb" && printf '%s' "$_nb" && return 0
+    fi
+    return 1
+}
+
+# 把自己登记进开机常驻名单（/data/lx06/keeper/resident）。
+# webd 启动时会按名单逐个 resident_sync、重渲染 /data/init.sh 托管块，
+# 下次开机 init-launch（总开关开时）exec init.sh，keeper 以无参数拉起本脚本
+# 进监听模式。只在名单里没有时才追加，幂等；写失败不阻塞语音/监听。
+# 注意：名单文件是 webd 的内部状态，这里只按它的格式（一行一个名）追加，
+# 不改 init.sh 本身，init.sh 由 webd 托管重渲染。
+ensure_resident() {
+    _rdir=/data/lx06/keeper
+    _rfile="$_rdir/resident"
+    _me=librevox-agent-office.sh
+    mkdir -p "$_rdir" 2>/dev/null || return 0
+    if [ -f "$_rfile" ] && grep -aqx "$_me" "$_rfile" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s\n' "$_me" >> "$_rfile" 2>/dev/null && log "已登记开机常驻（下次开机自动进监听）" || true
+}
+
+# 常驻播报监听：后台每 5 秒取桥上待播报，有就用官方 TTS 念出来。
+# 桥只会排队、不会主动推；没有这个监听，播报就得等用户喊醒音箱才取，
+# 那就失去了播报的意义。语音会话进行中（有 busy 锁）时不抢着念。
+# 桥接地址优先读共享文件；存的地址连不上时，自动扫本网段找桥（DHCP 换 IP 后自愈）。
+run_listener() {
+    # 已在跑就退出（防重复监听）
+    if [ -f "$LIS_PIDFILE" ]; then
+        _old=$(cat "$LIS_PIDFILE" 2>/dev/null)
+        if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
+            exit 0
+        fi
+    fi
+    echo "$$" > "$LIS_PIDFILE"
+    lis_log "监听启动 pid=$$"
+    ensure_resident
+    FAIL=0
+    while :; do
+        URL=$(cat "$LIS_URL_FILE" 2>/dev/null | tr -d ' \t\r\n')
+        if [ -z "$URL" ]; then
+            sleep 10
+            continue
+        fi
+        # 语音会话进行中不抢着念，等下轮再取（不取就不丢）。
+        if [ -f "$LOCK" ]; then
+            sleep 5
+            continue
+        fi
+        OUT=/tmp/broadcast-one.txt
+        rm -f "$OUT"
+        if curl -fsS -m 10 "$URL/pending/one" -o "$OUT" 2>/dev/null && [ -s "$OUT" ]; then
+            FAIL=0
+            lis_log "播报：$(cat "$OUT" | tr '\n\r' '  ')"
+            say "$(cat "$OUT")"
+        else
+            # 空队列（204）不算失败；只有 curl 连不上才计失败。
+            # 用 /health 探一下：通就是空队列，不通就是地址失效。
+            if curl -fsS -m 3 "$URL/health" -o /dev/null 2>/dev/null; then
+                FAIL=0
+            else
+                FAIL=$((FAIL+1))
+                if [ "$FAIL" -ge 3 ]; then
+                    lis_log "桥连不上（$URL），扫网段找桥"
+                    _nb=$(find_bridge)
+                    if [ -n "$_nb" ]; then
+                        URL="$_nb"
+                    fi
+                    FAIL=0
+                fi
+            fi
+        fi
+        sleep 5
+    done
+}
+
+case "${1:-}:${2:-}" in
+    --web-action:load) exec "$SETTINGS" show "$0";;
+    --web-action:save) exec "$SETTINGS" save "$0";;
+    --uninstall:*)
+        "$SETTINGS" forget "$0" || exit 2
+        rm -rf "$BASE" "$LOG" "$LOCK"
+        rm -f "$LIS_LOG" "$LIS_PIDFILE" /tmp/broadcast-one.txt "$LIS_FOUND"
+        exit 0;;
+    --wakeup:*)
+        [ "$#" -eq 2 ] && [ -n "$2" ] || exit 0
+        exec "$SETTINGS" run "$0" /bin/sh "$0" --agent-run "$2";;
+esac
+
+# 监听模式：显式 --listener，或无参数（开机常驻 keeper 以无参数启动、
+# Web88 手动运行无参数，都走这条进监听）。
+if [ "${1:-}" = --listener ] || [ "$#" -eq 0 ]; then
+    run_listener
+    exit 0
+fi
+
+# --agent-run：真正干活，配置已由 settings run 以环境变量注入。
+if [ "${1:-}" = --agent-run ]; then
+    URL="${AGENT_BRIDGE_URL:-}"
+    SECS="${AGENT_REC_SECS:-}"
+    SILENCE_SECS="${AGENT_SILENCE_SECS:-}"
+    ENDW="${AGENT_END_WORD:-说完了}"
+    LISTEN_ONLY="${AGENT_LISTEN_ONLY:-false}"
+    CLOUD_API_KEY="${AGENT_CLOUD_API_KEY:-}"
+    CLOUD_BASE_URL="${AGENT_CLOUD_BASE_URL:-}"
+    CLOUD_INTENT_MODEL="${AGENT_CLOUD_INTENT_MODEL:-}"
+    [ -n "$URL" ] || { log '未设置桥接地址，请在 Web88 扩展中填写电脑的局域网地址。'; say '请先在设置里填写桥接地址。'; exit 0; }
+    # 播报要主动推才有意义：把桥接地址写到共享文件，并确保常驻监听在跑。
+    # 监听后台每 5 秒取待播报、桌面任务一做完音箱就念，不用等用户喊醒。
+    mkdir -p /data/lx06/agent-office 2>/dev/null
+    printf '%s' "$URL" > /data/lx06/agent-office/bridge_url 2>/dev/null
+    ensure_resident
+    _pidf=/tmp/broadcast-listener.pid
+    _need=1
+    if [ -f "$_pidf" ]; then
+        _old=$(cat "$_pidf" 2>/dev/null)
+        [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null && _need=0
+    fi
+    if [ "$_need" = 1 ]; then
+        "$0" --listener >/dev/null 2>&1 < /dev/null &
+        log '常驻播报监听已启动'
+    fi
+    # 0.2.49 起两个停录条件都由 Web88 配置：静音秒数与最长时长，0/留空
+    # 为无兜底（有数字才按数字执行）；两项都 0/留空时用缺省（静音 3 秒、
+    # 限时 120 秒）并记日志，避免无限录下去。
+    case "$SILENCE_SECS" in ''|*[!0-9]*) SILENCE_SECS=0;; esac
+    case "$SECS" in ''|*[!0-9]*) SECS=0;; esac
+    if [ "$SILENCE_SECS" -eq 0 ] && [ "$SECS" -eq 0 ]; then
+        SILENCE_SECS=3; SECS=120
+        log '两项都未设，用缺省静音 3 秒、限时 120 秒'
+    fi
+    REC=/tmp/agent-in.wav
+    OUT=/tmp/agent-out.txt
+    HDR=/tmp/agent-hdr.txt
+    # 上一轮还在跑（锁在）时，别再开一轮：直接告诉用户正忙就退，
+    # 否则新唤醒会被静默吞掉、用户只能傻等（压力测试第 3 条）。
+    # 锁只在 --agent-run 里 touch、trap 里 rm，正常结束一定会清掉；
+    # 监听在 busy 锁存在时不抢念（见 run_listener），两边共用同一把锁。
+    if [ -f "$LOCK" ]; then
+        log '正忙：上一轮还没结束，新唤醒直接回绝'
+        say '正忙，上一轮还没结束，稍后再试一次。'
+        exit 0
+    fi
+    touch "$LOCK"
+    trap 'rm -f "$LOCK" "$REC" "$OUT" "$HDR" "$RECERR" "$RAW" "$READY"' 0
+    trap 'exit 0' 1 2 15
+    # 只听回报模式：不录音，只取桥上已排队的进度回报念出来。某些任务必须
+    # 回电脑前人工处理，这种场景就不录音，只听 agent 说到哪了。
+    if [ "$LISTEN_ONLY" = "true" ] || [ "$LISTEN_ONLY" = "1" ]; then
+        log '只听回报模式：取完所有待播回报'
+        rm -f "$OUT" "$HDR"
+        _n=0
+        while [ "$_n" -lt 10 ]; do
+            if curl -fsS -m 15 -D "$HDR" "$URL/pending/one" -o "$OUT" 2>/dev/null && [ -s "$OUT" ]; then
+                log "agent 回报：$(cat "$OUT" | tr '\n\r' '  ')"
+                say "$(cat "$OUT")"
+                _n=$((_n + 1))
+            else
+                break
+            fi
+        done
+        [ "$_n" -eq 0 ] && say '暂时没有新的进展。'
+        log '只听回报完成'
+        exit 0
+    fi
+    if [ "$SECS" -gt 0 ]; then _seclog="最长录音 ${SECS}s"; else _seclog="最长录音不限"; fi
+    if [ "$SILENCE_SECS" -gt 0 ]; then _sillog="静音停录 ${SILENCE_SECS}s"; else _sillog="静音停录关"; fi
+    log "唤醒：${2:-}，${_seclog}，${_sillog}，结束词：${ENDW}"
+    # 0.2.48 起删掉“先播报攒着的桌面任务进展（最多 3 条）”：播报插进语音
+    # 对话会让用户听到两次不同的回覆（播报与 agent 回话前后脚各念一次），
+    # 唤醒后只说“请讲”再录音。播报只走常驻监听（每 5 秒取 /pending/one），
+    # 监听在 busy 锁存在时不抢念（见 run_listener），不会丢、不会插话。
+    ROUND=1
+    while [ "$ROUND" -le 3 ]; do
+        # 每轮录音前先说一声“请讲”，让用户知道什么时候该开口（0.2.42 曾
+        # 删掉，用户反对：没有这句他不确定音箱是否正在录音，0.2.47 加回）。
+        # say() 会真等 TTS 播完才返回（0.2.47 起查播放状态），所以“请讲”
+        # 念完后才开始录，不会把这两个字录进去。第一轮和反问后的续轮都说。
+        say '请讲'
+        # 录音走 DB-C 的 processed-mic-read（与小智/豆包同一路），不用裸 arecord：
+        # LX06 上它是 VPM 处理后音频的 tap，OH2P 上它是 arecord+micboost 垫片，
+        # 输出裸 S16_LE 16kHz 单声道 PCM（无 WAV 头，桥已兼容裸 PCM）。
+        # 后台跑、等 ready 文件确认真的在录、开口后静音 3 秒或到时才停；
+        # ready 超时或无数据都记日志。
+        RECERR=/tmp/agent-rec.err
+        RAW=/tmp/agent-in.raw
+        READY=/tmp/agent-in.ready
+        XA=/usr/lib/lx06/xiaoai
+        rm -f "$RAW" "$READY" "$RECERR"
+        RECPID=""
+        if [ -x "$XA/processed-mic-read" ]; then
+            "$XA/processed-mic-read" --name "agent-office-$$" --ready-file "$READY" > "$RAW" 2>"$RECERR" &
+            RECPID=$!
+            _w=0
+            while [ ! -f "$READY" ] && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
+            if [ ! -f "$READY" ]; then
+                log "processed-mic-read 未就绪（5s）：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
+                kill "$RECPID" 2>/dev/null; wait "$RECPID" 2>/dev/null; RECPID=""
+            fi
+        fi
+        if [ -z "$RECPID" ]; then
+            # processed-mic-read 不可用或未就绪，回退到 arecord（WAV 直出）。
+            # 后台跑 + 同一套静音自动停（WAV 头 44 字节，算峰值时跳过）。
+            log '回退到 arecord 录音'
+            arecord -D micboost -f S16_LE -r 16000 -c 1 -t wav -q "$REC" 2>"$RECERR" &
+            RECPID=$!
+            sleep 0.5
+            if ! kill -0 "$RECPID" 2>/dev/null; then
+                log "arecord micboost 失败：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
+                arecord -f S16_LE -r 16000 -c 1 -t wav -q "$REC" 2>"$RECERR" &
+                RECPID=$!
+                sleep 0.5
+                if ! kill -0 "$RECPID" 2>/dev/null; then
+                    log "arecord 默认设备失败：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
+                    log '录音失败'; say '录音失败，请再试一次。'; exit 0
+                fi
+            fi
+            wait_rec_done "$RECPID" "$REC" 44
+            [ "$_stop_reason" = "进程退出" ] && log "arecord 中途退出：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
+            _sz=$(ls -l "$REC" 2>/dev/null | awk '{print $5}')
+            log "录音完成：${_sz:-0} 字节（${_stop_reason}）"
+            log_rec_peak "$REC" 44
+            [ -n "$_sz" ] && [ "$_sz" -gt 1000 ] || { log '录音失败：无音频数据'; say '录音失败，请再试一次。'; exit 0; }
+        else
+            wait_rec_done "$RECPID" "$RAW" 0
+            _sz=$(ls -l "$RAW" 2>/dev/null | awk '{print $5}')
+            log "录音完成：raw ${_sz:-0} 字节（${_stop_reason}）"
+            log_rec_peak "$RAW" 0
+            [ -n "$_sz" ] && [ "$_sz" -gt 1000 ] || { log '录音失败：无音频数据'; say '录音失败，请再试一次。'; exit 0; }
+            REC="$RAW"
+        fi
+        # 留一份录音备查（/data 持久，只留最近一次，诊断 ASR 用）。
+        mkdir -p /data/lx06/agent-office 2>/dev/null
+        cp -f "$REC" /data/lx06/agent-office/last-rec.raw 2>/dev/null
+        # 录音已收到：先给一句正面回应，让用户知道正在处理，而不是空白等待。
+        say '收到，正在处理'
+        rm -f "$OUT" "$HDR"
+        if ! curl -fsS -m 300 -D "$HDR" -F "audio=@$REC" -F "end_word=$ENDW" -F "cloud_api_key=$CLOUD_API_KEY" -F "cloud_base_url=$CLOUD_BASE_URL" -F "cloud_intent_model=$CLOUD_INTENT_MODEL" -F "round=$ROUND" "$URL/voice" -o "$OUT" 2>/dev/null; then
+            log '桥接无响应，请确认电脑上的桥接服务在运行。'
+            say '电脑上的服务没有响应，请确认电脑开着并且服务在运行。'
+            exit 0
+        fi
+        [ -s "$OUT" ] || { log '桥接返回空回答'; say '没有收到回答，请再试一次。'; exit 0; }
+        PHASE=$(hdr 'X-Agent-Phase' "$HDR")
+        STEP=$(hdr 'X-Agent-Step' "$HDR")
+        log "第 ${ROUND} 轮回包：phase=${PHASE:-?} step=${STEP:-?}"
+        # 留痕：把 agent 回的话写进日志（Web88 日志页能看到），只记文字不存音频。
+        log "agent 回：$(cat "$OUT" | tr '\n\r' '  ')"
+        # say() 会等 TTS 念完再返回，下一轮录音不会录到 agent 自己的声音。
+        say "$(cat "$OUT")"
+        # agent 问问题时再录一轮（用户回答），否则结束。
+        [ "$PHASE" = "ask" ] || break
+        ROUND=$((ROUND + 1))
+        [ "$ROUND" -le 3 ] && log 'agent 在问问题，等你回答，再录一轮'
+    done
+    log '一轮完成'
+    exit 0
+fi
+
+printf '%s\n' '[agent] 已就绪。在 Web88 扩展中填写桥接地址，再录一个唤醒词绑定到本脚本。'
+exit 0

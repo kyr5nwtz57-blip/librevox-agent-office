@@ -1,0 +1,6 @@
+flask
+waitress
+pywebview
+zstandard
+# 0.2.57：本地 ASR 已删（Zipformer 连简单任务都听劈），sherpa-onnx
+# 依赖一并删掉；识别只走云端大模型（用户自填 key）。

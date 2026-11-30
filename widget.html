@@ -1,0 +1,944 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <link rel="icon" href="data:," />
+    <title>LibreVox Agent Office</title>
+    <style>
+      :root{
+        --navy:#14508C;
+        --navy-dark:#0E3D6B;
+        --navy-soft:#EAF2F9;
+        --navy-softer:#F4F8FC;
+        --ink:#1B2735;
+        --ink-2:#43536A;
+        --ink-3:#71809A;
+        --line:#DFE7F0;
+        --line-soft:#EDF2F8;
+        --bg:#FFFFFF;
+        --green:#1F9D57;
+        --green-bg:#E7F6EE;
+        --amber:#B97A0F;
+        --amber-bg:#FBF1DC;
+        --teal:#0E7C86;
+        --orange:#D95D0F;
+        --red:#D64545;
+        --red-bg:#FCEBEB;
+        --gray:#7A879C;
+        --radius:12px;
+        --shadow:0 24px 70px rgba(10,35,66,.28),0 4px 16px rgba(10,35,66,.14);
+      }
+      *{box-sizing:border-box}
+      html,body{margin:0;padding:0}
+      body{
+        font-family:"Segoe UI","Microsoft YaHei UI","PingFang SC","Hiragino Sans GB",system-ui,sans-serif;
+        color:var(--ink);
+        background:#fff;
+        min-height:100vh;
+        padding:0;
+        -webkit-font-smoothing:antialiased;
+        overflow:hidden;
+      }
+      button{font-family:inherit;cursor:pointer}
+      .stage-live{width:100%;height:100vh}
+
+      /* ---------- 窗口外框：固定尺寸的小仪表盘 ---------- */
+      .window{
+        width:100%;height:100vh;display:flex;flex-direction:column;
+        background:var(--bg);
+        border-radius:0;
+        box-shadow:none;
+        overflow:hidden;
+        border:0;
+      }
+
+      .winbody{
+        flex:1;min-height:0;display:flex;flex-direction:column;
+        padding:11px 13px 12px;
+      }
+
+      /* ---------- 桥状态条（两行紧凑） ---------- */
+      .bridge{flex:none;padding-bottom:9px;border-bottom:1px solid var(--line-soft)}
+      .bridge-row{display:flex;align-items:center;gap:7px}
+      .bridge-row + .bridge-row{margin-top:7px}
+      .status-pill{
+        display:inline-flex;align-items:center;gap:7px;flex:none;
+        background:var(--green-bg);color:#146C3C;
+        font-weight:700;font-size:12.5px;padding:4px 11px 4px 9px;border-radius:999px;
+        transition:background .25s,color .25s;
+      }
+      .status-pill .dot{
+        width:8px;height:8px;border-radius:50%;background:var(--green);
+        box-shadow:0 0 0 0 rgba(31,157,87,.5);animation:pulse 2s infinite;
+      }
+      @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(31,157,87,.45)}70%{box-shadow:0 0 0 6px rgba(31,157,87,0)}100%{box-shadow:0 0 0 0 rgba(31,157,87,0)}}
+      .status-pill.off{background:var(--red-bg);color:#A02C2C}
+      .status-pill.off .dot{background:var(--red);animation:none;box-shadow:none}
+      .ver{
+        font-family:"Cascadia Code",Consolas,monospace;font-size:11.5px;font-weight:600;flex:none;
+        background:var(--navy-soft);color:var(--navy);padding:3px 7px;border-radius:6px;
+      }
+      .refresh-note{font-size:11.5px;color:var(--ink-3);display:flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap}
+      .refresh-note .live{width:6px;height:6px;border-radius:50%;background:var(--navy);opacity:.75;flex:none}
+      .addr{
+        display:inline-flex;align-items:center;gap:4px;flex:1;min-width:0;
+        font-family:"Cascadia Code",Consolas,monospace;font-size:12px;color:var(--ink);
+        background:#F6F9FC;border:1px solid var(--line);border-radius:8px;padding:3px 3px 3px 9px;
+      }
+      .addr .addr-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .addr button{
+        height:24px;border:0;border-radius:5px;background:transparent;color:var(--navy);flex:none;
+        display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:0 6px;font-weight:600;
+      }
+      .addr button:hover{background:var(--navy-soft)}
+      .addr button svg{width:12px;height:12px}
+      .model-sel{
+        flex:1;min-width:0;height:24px;border:0;background:transparent;color:var(--ink);
+        font-family:inherit;font-size:12px;font-weight:600;outline:none;cursor:pointer;
+      }
+      .model-sel:disabled{color:var(--ink-3);cursor:default}
+      .btn{
+        border-radius:8px;font-size:12px;font-weight:600;padding:0 11px;height:30px;flex:none;
+        display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;
+      }
+      .btn svg{width:11px;height:11px}
+      .btn-primary{background:var(--navy);color:#fff}
+      .btn-primary:hover{background:var(--navy-dark)}
+      .btn-ghost{background:#fff;border-color:var(--line);color:var(--ink-2)}
+      .btn-ghost:hover{border-color:var(--navy);color:var(--navy)}
+      .btn[disabled]{opacity:.4;cursor:default;pointer-events:none}
+
+      /* ---------- 状态计数（兼筛选） ---------- */
+      .stats{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:10px}
+      .stat{
+        border:1px solid var(--line-soft);background:var(--navy-softer);border-radius:10px;
+        padding:6px 10px 5px;text-align:left;
+      }
+      .stat b{display:block;font-size:16px;line-height:1.15;font-weight:700}
+      .stat span{font-size:11px;color:var(--ink-3)}
+      .stat:hover{border-color:var(--navy)}
+      .stat.on{border-color:var(--navy);background:var(--navy-soft);box-shadow:inset 0 0 0 1px var(--navy)}
+      .stat.s-active b{color:var(--navy)} .stat.s-waiting b{color:var(--orange)}
+      .stat.s-done b{color:#177245} .stat.s-problem b{color:var(--red)}
+
+      /* ---------- 当前会话（压缩卡） ---------- */
+      .current{
+        flex:none;margin-top:10px;
+        background:linear-gradient(180deg,var(--navy-softer),#FFFFFF 82%);
+        border:1px solid var(--line);border-radius:var(--radius);
+        padding:11px 13px 10px;
+      }
+      .current.stopped{opacity:.55}
+      .cur-top{display:flex;align-items:center;gap:8px;min-width:0}
+      .cur-label{font-size:11px;font-weight:700;color:var(--ink-3);letter-spacing:.04em;flex:none}
+      .cur-title{
+        font-size:14.5px;font-weight:700;line-height:1.3;margin:0;flex:1;min-width:0;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+      }
+      .agent-chip{
+        display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;flex:none;
+        background:#fff;border:1px solid var(--line);color:var(--ink-2);
+        padding:2.5px 8px;border-radius:999px;
+      }
+      .agent-chip .adot{width:7px;height:7px;border-radius:3px}
+      .speaker-badge{
+        display:inline-flex;align-items:center;gap:5px;flex:none;
+        background:var(--navy);color:#fff;font-size:11px;font-weight:700;
+        padding:4px 9px;border-radius:999px;
+      }
+      .speaker-badge svg{width:12px;height:12px}
+      .speaker-badge .eq{display:inline-flex;gap:2px;align-items:flex-end;height:9px}
+      .speaker-badge .eq i{width:3px;background:#fff;border-radius:1px;animation:eq 1s ease-in-out infinite}
+      .speaker-badge .eq i:nth-child(1){height:5px}
+      .speaker-badge .eq i:nth-child(2){height:9px;animation-delay:.18s}
+      .speaker-badge .eq i:nth-child(3){height:7px;animation-delay:.36s}
+      @keyframes eq{0%,100%{transform:scaleY(.55)}50%{transform:scaleY(1)}}
+      .cur-path{
+        font-size:11px;color:var(--ink-3);margin-top:2px;
+        font-family:"Cascadia Code",Consolas,monospace;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+      }
+
+      .stepper{display:flex;align-items:flex-start;margin:11px 0 2px}
+      .step{flex:1;text-align:center;position:relative;padding:0 1px;min-width:0}
+      .step::before{
+        content:"";position:absolute;top:8px;left:-50%;width:100%;height:2px;background:var(--line);
+      }
+      .step:first-child::before{display:none}
+      .step.done::before{background:var(--navy)}
+      .step .sdot{
+        width:18px;height:18px;border-radius:50%;margin:0 auto 3px;position:relative;z-index:1;
+        display:grid;place-items:center;background:#fff;border:2px solid var(--line);color:var(--ink-3);
+        font-size:9.5px;font-weight:700;
+      }
+      .step .sdot svg{width:9px;height:9px}
+      .step.done .sdot{background:var(--navy);border-color:var(--navy);color:#fff}
+      .step.now .sdot{border-color:var(--navy);color:var(--navy)}
+      .step.now .sdot::after{
+        content:"";position:absolute;inset:-5px;border-radius:50%;
+        border:2px solid rgba(20,80,140,.35);animation:ring 1.6s ease-out infinite;
+      }
+      @keyframes ring{0%{transform:scale(.7);opacity:1}100%{transform:scale(1.15);opacity:0}}
+      .step .slab{font-size:10.5px;color:var(--ink-3);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .step.done .slab{color:var(--ink-2)}
+      .step.now .slab{color:var(--navy);font-weight:700}
+
+      .cur-statusline{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12.5px;min-width:0}
+      .cur-statusline .doing{color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .cur-statusline .tool{font-family:"Cascadia Code",Consolas,monospace;font-size:11px;color:var(--ink-3);flex:none}
+      .reply{margin-top:8px;background:#fff;border:1px solid var(--line-soft);border-radius:9px;padding:8px 11px}
+      .reply .rlab{font-size:10.5px;font-weight:700;color:var(--ink-3);letter-spacing:.05em;display:flex;align-items:center}
+      .reply .rlab button{
+        margin-left:auto;border:0;background:transparent;color:var(--navy);
+        font-size:11px;font-weight:600;padding:0 2px;
+      }
+      .reply-text{
+        font-size:12.5px;line-height:1.6;color:var(--ink);margin-top:2px;
+        display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+      }
+      .reply.open .reply-text{display:block}
+      .queue-line{
+        margin-top:8px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink-2);
+        background:var(--amber-bg);border-radius:8px;padding:6px 10px;
+      }
+      .queue-line svg{width:13px;height:13px;color:var(--amber);flex:none}
+      .queue-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .queue-line b{color:#8A5E08}
+
+      /* ---------- 会话列表（固定高度，内部滚动） ---------- */
+      .list-head{flex:none;display:flex;align-items:center;gap:8px;margin-top:12px}
+      .list-head .lh-title{font-size:12.5px;font-weight:700;color:var(--ink-2);display:flex;align-items:center;gap:7px}
+      .list-head .lh-title svg{width:14px;height:14px;color:var(--navy)}
+      .list-head .lh-meta{font-size:11.5px;color:var(--ink-3)}
+      .list-head .spacer{flex:1}
+      .reset-filter{
+        display:none;border:0;background:transparent;color:var(--navy);
+        font-size:11.5px;font-weight:700;padding:2px 4px;
+      }
+      .reset-filter.show{display:inline-block}
+      .list-scroll{
+        flex:1;min-height:110px;overflow-y:auto;overscroll-behavior:contain;
+        margin-top:8px;border:1px solid var(--line);border-radius:var(--radius);background:#fff;
+        scrollbar-width:thin;scrollbar-color:#C3D2E4 transparent;
+      }
+      .list-scroll::-webkit-scrollbar{width:8px}
+      .list-scroll::-webkit-scrollbar-thumb{background:#C3D2E4;border-radius:4px}
+      .list-scroll::-webkit-scrollbar-track{background:transparent}
+
+      .group{border-bottom:1px solid var(--line-soft)}
+      .group:last-child{border-bottom:0}
+      .group-head{
+        width:100%;display:flex;align-items:center;gap:9px;text-align:left;
+        background:#FBFCFE;border:0;border-bottom:1px solid var(--line-soft);
+        padding:8px 12px;min-height:38px;
+        position:sticky;top:0;z-index:2;
+      }
+      .group-head:hover{background:var(--navy-softer)}
+      .group-head .glogo{
+        width:24px;height:24px;border-radius:7px;display:grid;place-items:center;color:#fff;flex:none;
+        font-weight:700;font-size:11.5px;
+      }
+      .group-head .gname{font-size:13px;font-weight:700}
+      .group-head .gcount{
+        font-size:11px;font-weight:700;background:var(--navy-soft);color:var(--navy);
+        padding:1.5px 8px;border-radius:999px;flex:none;
+      }
+      .group-head .gstat{font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .group-head .chev{margin-left:auto;color:var(--ink-3);transition:transform .2s;display:grid;place-items:center;flex:none}
+      .group-head .chev svg{width:13px;height:13px}
+      .group.closed .chev{transform:rotate(-90deg)}
+      .group.closed .rows{display:none}
+      .group.closed .group-head{border-bottom:0}
+
+      .row{
+        display:flex;align-items:center;gap:10px;padding:8px 12px;
+        border-bottom:1px solid var(--line-soft);
+      }
+      .row:last-child{border-bottom:0}
+      .row:hover{background:#FAFCFE}
+      .row.is-speaker{background:var(--navy-softer)}
+      .st{
+        display:inline-flex;align-items:center;gap:5px;flex:none;width:64px;
+        font-size:11.5px;font-weight:700;
+      }
+      .st .sd{width:7px;height:7px;border-radius:50%;flex:none}
+      .st.thinking{color:var(--teal)} .st.thinking .sd{background:var(--teal);animation:blink 1.3s infinite}
+      .st.working{color:var(--navy)} .st.working .sd{background:var(--navy);animation:blink 1.3s infinite}
+      .st.waiting{color:var(--orange)} .st.waiting .sd{background:var(--orange)}
+      .st.done{color:#177245} .st.done .sd{background:var(--green)}
+      .st.error{color:var(--red)} .st.error .sd{background:var(--red)}
+      .st.stopped{color:var(--gray)} .st.stopped .sd{background:#B6C0CF}
+      @keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+      .row-main{flex:1;min-width:0}
+      .row-title{
+        font-size:12.5px;font-weight:600;line-height:1.4;display:flex;align-items:center;gap:7px;min-width:0;
+      }
+      .row-title .tt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .row-title .spk{
+        display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:700;flex:none;
+        background:var(--navy);color:#fff;border-radius:999px;padding:2px 7px;
+      }
+      .row-title .spk svg{width:9px;height:9px}
+      .row-sub{
+        font-size:11px;color:var(--ink-3);margin-top:1px;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+      }
+      .row-sub .tool{font-family:"Cascadia Code",Consolas,monospace;font-size:10.5px;color:var(--ink-2)}
+      .row-time{font-size:11px;color:var(--ink-3);flex:none;text-align:right;white-space:nowrap}
+      .row .switch{
+        flex:none;border:1px solid var(--line);background:#fff;color:var(--navy);
+        font-size:11px;font-weight:600;border-radius:7px;padding:0 9px;height:26px;
+        display:none;align-items:center;gap:4px;
+      }
+      .row .switch svg{width:11px;height:11px}
+      .row:hover .switch,.row:focus-within .switch{display:inline-flex}
+      .row .switch:hover{background:var(--navy);color:#fff;border-color:var(--navy)}
+      .row.hidden-by-filter{display:none}
+      .row .mute-btn{
+        flex:none;width:30px;height:30px;border-radius:8px;
+        border:1px solid transparent;background:transparent;color:var(--navy);
+        display:grid;place-items:center;
+      }
+      .row .mute-btn svg{width:16px;height:16px}
+      .row .mute-btn:hover{background:var(--navy-soft);border-color:var(--line)}
+      .row .mute-btn.is-muted{color:var(--ink-3)}
+      .row .target-btn{flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink-3);cursor:pointer;display:flex;align-items:center;justify-content:center}
+      .row .target-btn svg{width:15px;height:15px}
+      .row .target-btn:hover{background:var(--navy-soft);border-color:var(--line)}
+      .row .target-btn.is-target{color:var(--navy);border-color:var(--navy);background:var(--navy-soft)}
+      .row-title .tgt{display:inline-flex;align-items:center;gap:2px;font-size:10px;font-weight:700;color:var(--navy);background:var(--navy-soft);border:1px solid var(--navy);border-radius:99px;padding:1px 6px;margin-left:5px;white-space:nowrap}
+      .row-title .tgt svg{width:9px;height:9px}
+      .row.muted .row-title .tt,.row.muted .row-sub{opacity:.5}
+      .row.muted .st{opacity:.55}
+      .row-title .muted-tag{
+        font-size:10px;font-weight:700;flex:none;color:var(--ink-3);
+        background:#EEF2F7;border:1px solid var(--line-soft);
+        border-radius:999px;padding:2px 7px;
+      }
+      .mute-all{
+        border:1px solid var(--line);background:#fff;color:var(--ink-2);
+        font-size:11.5px;font-weight:600;border-radius:7px;padding:0 9px;height:26px;
+        display:inline-flex;align-items:center;gap:5px;flex:none;
+      }
+      .mute-all svg{width:12px;height:12px}
+      .mute-all:hover{border-color:var(--navy);color:var(--navy)}
+      .empty-filter{
+        display:none;padding:20px 14px;text-align:center;color:var(--ink-3);font-size:12.5px;
+      }
+
+      .toast{
+        position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);
+        background:var(--ink);color:#fff;font-size:13px;font-weight:600;
+        padding:10px 18px;border-radius:10px;opacity:0;pointer-events:none;
+        transition:opacity .25s,transform .25s;z-index:50;box-shadow:0 10px 30px rgba(0,0,0,.25);
+        max-width:calc(100vw - 32px);text-align:center;
+      }
+      .toast.show{opacity:1;transform:translate(-50%,0)}
+
+      @media (hover:none){
+        .row .switch{display:inline-flex}
+      }
+      @media (prefers-reduced-motion:reduce){
+        *{animation:none!important;transition:none!important}
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage-live">
+      <div class="window" role="region" aria-label="LibreVox Agent Office 插件窗口演示">
+        <div class="winbody">
+          <!-- ① 桥状态 -->
+          <div class="bridge">
+            <div class="bridge-row">
+              <span class="status-pill" id="bridgePill"><span class="dot"></span><span id="bridgeState">检查中…</span></span>
+              <span class="ver" id="bridgeVer">…</span>
+              <span class="refresh-note"><span class="live"></span><span id="refreshNote">每 2 秒刷新 · 刚刚</span></span>
+              <button type="button" class="btn btn-primary" id="startBtn" disabled>
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>启动
+              </button>
+              <button type="button" class="btn btn-ghost" id="stopBtn">
+                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>停止
+              </button>
+            </div>
+            <div class="bridge-row">
+              <span class="addr">
+                <span class="addr-text" id="bridgeAddr">http://192.168.1.10:8090</span>
+                <button type="button" id="copyAddr" title="复制桥地址，填到音箱 Web88 的脚本设置里">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+                  复制
+                </button>
+              </span>
+            </div>
+            <div class="bridge-row">
+              <span class="addr">
+                <span class="addr-text" style="flex:none;font-family:inherit;font-weight:700;color:var(--ink-2)">云端语音</span>
+                <select class="model-sel" id="asrModelSel" disabled title="点“检测”拉取服务商的模型列表，选一个当云端语音识别模型">
+                  <option value="">点“检测”拉取模型列表</option>
+                </select>
+                <button type="button" id="detectModelsBtn" title="从云端服务商拉取模型列表（用 Web88 里配的 key 与地址）">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                  检测
+                </button>
+              </span>
+            </div>
+          </div>
+
+          <!-- ② 状态计数（点一下就是筛选） -->
+          <div class="stats" id="stats" role="group" aria-label="按状态筛选会话">
+            <button type="button" class="stat s-active" data-filter="active"><b id="nActive">0</b><span>进行中</span></button>
+            <button type="button" class="stat s-waiting" data-filter="waiting"><b id="nWaiting">0</b><span>等你回复</span></button>
+            <button type="button" class="stat s-done" data-filter="done"><b id="nDone">0</b><span>做完了</span></button>
+            <button type="button" class="stat s-problem" data-filter="problem"><b id="nProblem">0</b><span>出错 / 中断</span></button>
+          </div>
+
+          <!-- ③ 音箱正在播报（压缩卡） -->
+          <div class="current" id="currentCard">
+            <div class="cur-top">
+              <span class="cur-label">正在播报</span>
+              <h2 class="cur-title" id="curTitle">—</h2>
+              <span class="agent-chip" id="curAgent"><span class="adot"></span><span></span></span>
+              <span class="speaker-badge">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7"/></svg>
+                播报中
+                <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+              </span>
+            </div>
+            <div class="cur-path" id="curSub">—</div>
+
+            <div class="stepper" id="stepper" aria-label="当前进度"></div>
+
+            <div class="cur-statusline">
+              <span class="st working" id="curStatus"><span class="sd"></span><span class="sl">执行中</span></span>
+              <span class="doing" id="curDoing">—</span>
+              <span class="tool" id="curTool"></span>
+            </div>
+
+            <div class="reply" id="replyBox">
+              <div class="rlab">正在念的内容<button type="button" id="replyToggle">展开</button></div>
+              <div class="reply-text" id="curReply">—</div>
+            </div>
+
+            <div class="queue-line" id="queueLine">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+              <span id="queueText">播报队列 <b>2 条</b>：念完这条，接着念 Qwen「插件点子头脑风暴」和 Claude「手册通用版」——都是等你回复的。已静音的不会进队列。</span>
+            </div>
+          </div>
+
+          <!-- ④ 全部会话（固定高度，内部滚动） -->
+          <div class="list-head">
+            <span class="lh-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+              全部会话
+            </span>
+            <span class="lh-meta" id="listMeta">—</span>
+            <span class="spacer"></span>
+            <button type="button" class="reset-filter" id="resetFilter">看全部</button>
+            <button type="button" class="mute-all" id="muteAllBtn"></button>
+          </div>
+          <div class="list-scroll" id="listScroll">
+            <div id="groups"></div>
+            <div class="empty-filter" id="emptyFilter">这个状态下现在没有会话。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+
+    <script>
+      (function(){
+        "use strict";
+
+        var BASE = "http://127.0.0.1:8090";
+        var AGENTS = {
+          claude:   { name:"Claude Code", color:"#14508C", initial:"C" },
+          codebuddy:{ name:"CodeBuddy",   color:"#0E7C86", initial:"B" },
+          qwen:     { name:"Qwen",        color:"#8A5A12", initial:"Q" }
+        };
+        // 桥的 phase -> 界面状态。桥的取值：thinking / tool / ask / done / error / aborted / ""
+        var STATUS = {
+          thinking:{ label:"思考中",   cls:"thinking", group:"active"  },
+          tool:    { label:"执行中",   cls:"working",  group:"active"  },
+          ask:     { label:"等你回复", cls:"waiting",  group:"waiting" },
+          done:    { label:"做完了",   cls:"done",     group:"done"    },
+          error:   { label:"出错",     cls:"error",    group:"problem" },
+          aborted: { label:"已中断",   cls:"stopped",  group:"problem" },
+          "":      { label:"—",        cls:"stopped",  group:"active"  }
+        };
+        // 语音会话的四步进度条：按 phase 定位
+        var VOICE_STEPS = ["收到语音指令","转成文字","执行任务","播报回复"];
+        var VOICE_STEP_NOW = { thinking:1, tool:2, ask:2, done:3, error:2, aborted:3, "":0 };
+
+        var sessions = [];        // /sessions 的结果
+        var mutedSet = {};        // /muted 的结果
+        var voice = null;         // /status：音箱在用的语音会话
+        var pendingCount = 0;     // /health 的 pending
+        var bridgeOn = false;
+        var filter = "all";
+        var collapsed = {};
+        var refreshSec = 0;
+
+        var groupsEl = document.getElementById("groups");
+        var listScroll = document.getElementById("listScroll");
+        var emptyEl = document.getElementById("emptyFilter");
+        var toastEl = document.getElementById("toast");
+        var toastTimer = null;
+
+        function toast(msg){
+          toastEl.textContent = msg;
+          toastEl.classList.add("show");
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 2400);
+        }
+        function esc(s){
+          return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+        }
+        function byId(id){
+          for (var i=0;i<sessions.length;i++) if (sessions[i].session_id===id) return sessions[i];
+          return null;
+        }
+        function agentOf(s){
+          return AGENTS[s.agent] || { name:(s.agent || "Agent"), color:"#14508C",
+            initial:String(s.agent || "A").charAt(0).toUpperCase() };
+        }
+        function ago(ts){
+          if (!ts) return "—";
+          var d = Math.max(0, Math.floor(Date.now()/1000 - ts));
+          if (d < 60) return "刚刚";
+          if (d < 3600) return Math.floor(d/60) + " 分钟前";
+          if (d < 86400) return Math.floor(d/3600) + " 小时前";
+          return Math.floor(d/86400) + " 天前";
+        }
+        function statusChip(ph){
+          var s = STATUS[ph] || STATUS[""];
+          return '<span class="st '+s.cls+'"><span class="sd"></span>'+s.label+'</span>';
+        }
+        function get(path){
+          return fetch(BASE + path).then(function(r){
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          });
+        }
+        function post(path, body){
+          return fetch(BASE + path, {
+            method:"POST",
+            headers:{ "Content-Type":"application/json" },
+            body:JSON.stringify(body)
+          }).then(function(r){
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          });
+        }
+
+        var speakerSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M11 5 6 9H3v6h3l5 4z"/></svg>';
+        var targetSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>';
+        var bellSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>';
+        var bellOffSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.7 3.5A6 6 0 0 1 18 8c0 4.4 1.2 6.4 2 7.4M6.3 6.3C6.1 6.8 6 7.4 6 8c0 7-3 8-3 8h13"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/><path d="m3 3 18 18"/></svg>';
+
+        /* ---------- 当前会话卡：永远显示最新有动静的会话（实时），不再只盯语音会话 ---------- */
+        function renderCurrent(){
+          var card = document.getElementById("currentCard");
+          // 实时挑一个会话：正在跑的优先（最新更新的），其次等你回复的，
+          // 都没有才回落到语音会话。顶部卡片从此跟下面列表一样实时。
+          var live = null;
+          var pool = (sessions || []).slice().sort(function(a, b){ return (b.updated || 0) - (a.updated || 0); });
+          var i, s;
+          for (i = 0; i < pool.length; i++){
+            if (pool[i].phase === "thinking" || pool[i].phase === "tool"){ live = pool[i]; break; }
+          }
+          if (!live){
+            for (i = 0; i < pool.length; i++){
+              if (pool[i].phase === "ask"){ live = pool[i]; break; }
+            }
+          }
+          var voiceS = voice && voice.session_id ? byId(voice.session_id) : null;
+          s = live || voiceS;
+          var isVoiceSession = !!(voiceS && s && s.session_id === voiceS.session_id);
+          var badge = card.querySelector(".speaker-badge");
+          if (!s){
+            document.getElementById("curTitle").textContent = "还没有语音对话";
+            document.getElementById("curSub").textContent = "喊一声“小爱同学，叫小黑干活”开始说话";
+            document.getElementById("stepper").innerHTML = "";
+            var stEl = document.getElementById("curStatus");
+            stEl.className = "st stopped";
+            stEl.innerHTML = '<span class="sd"></span><span class="sl">—</span>';
+            document.getElementById("curDoing").textContent = "";
+            document.getElementById("curTool").textContent = "";
+            document.getElementById("curReply").textContent = "";
+            badge.style.display = "none";
+            card.classList.toggle("stopped", !bridgeOn);
+            renderQueue();
+            return;
+          }
+          // 标签按实时状态走：语音会话在跑/有待播才叫“正在播报”，
+          // 别的会话在跑叫“正在执行”，做完了叫“最新动态”，不再拿旧任务充数。
+          var labelEl = card.querySelector(".cur-label");
+          var sPhase = s.phase || "";
+          var broadcasting = isVoiceSession
+            && (voice.phase === "thinking" || voice.phase === "tool"
+                || (typeof pendingCount === "number" && pendingCount > 0));
+          var labelTxt = "最新动态";
+          if (isVoiceSession) labelTxt = broadcasting ? "正在播报" : "语音会话";
+          else if (sPhase === "thinking" || sPhase === "tool") labelTxt = "正在执行";
+          else if (sPhase === "ask") labelTxt = "等你回复";
+          if (labelEl) labelEl.textContent = labelTxt;
+          badge.style.display = broadcasting ? "" : "none";
+          document.getElementById("curTitle").textContent = s.title || "(无标题)";
+          document.getElementById("curTitle").title = s.title || "";
+          document.getElementById("curSub").textContent = s.project || "";
+          var chip = document.getElementById("curAgent");
+          var ag = agentOf(s);
+          chip.querySelector(".adot").style.background = ag.color;
+          chip.querySelector("span:last-child").textContent = ag.name;
+
+          // 语音步进条只对语音会话有意义；别的会话不显示它，免得误导。
+          var now = isVoiceSession ? (VOICE_STEP_NOW[voice.phase || ""] || 0) : -1;
+          var html = "";
+          if (now >= 0){
+            VOICE_STEPS.forEach(function(lab, i){
+              var cls = i < now ? "done" : (i === now ? "now" : "");
+              var inner = i < now
+                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"><path d="M4 12.5 10 18 20 6"/></svg>'
+                : (i + 1);
+              html += '<div class="step '+cls+'"><div class="sdot">'+inner+'</div><div class="slab">'+esc(lab)+'</div></div>';
+            });
+          }
+          document.getElementById("stepper").innerHTML = html;
+
+          var st = STATUS[sPhase] || STATUS[""];
+          var stEl2 = document.getElementById("curStatus");
+          stEl2.className = "st " + st.cls;
+          stEl2.innerHTML = '<span class="sd"></span><span class="sl">'+st.label+'</span>';
+          var doingStep = isVoiceSession ? voice.step : s.step;
+          document.getElementById("curDoing").textContent = bridgeOn
+            ? (doingStep ? "正在：" + doingStep : (s.title || ""))
+            : "桥已停止，音箱暂时连不上这个会话";
+          document.getElementById("curTool").textContent = "";
+          var reply = isVoiceSession ? (voice.reply || voice.pending_ask || "") : (s.reply || "");
+          document.getElementById("curReply").textContent = reply;
+          document.getElementById("replyBox").style.display = reply ? "" : "none";
+          card.classList.toggle("stopped", !bridgeOn);
+          renderQueue();
+        }
+
+        function renderQueue(){
+          var line = document.getElementById("queueLine");
+          if (!bridgeOn){ line.style.display = "none"; return; }
+          line.style.display = "";
+          var mutedCount = 0;
+          sessions.forEach(function(x){ if (mutedSet[x.session_id]) mutedCount++; });
+          document.getElementById("queueText").innerHTML =
+            "播报队列 <b>" + pendingCount + " 条</b>：有进展的会话（做完了、等你回复、出错）会自动排队念出来，一条念完再念下一条。"
+            + (mutedCount ? "已静音 " + mutedCount + " 个，不进队列。" : "");
+        }
+
+        /* ---------- 状态计数 ---------- */
+        function renderStats(){
+          var counts = { active:0, waiting:0, done:0, problem:0 };
+          sessions.forEach(function(s){ counts[(STATUS[s.phase] || STATUS[""]).group]++; });
+          document.getElementById("nActive").textContent = counts.active;
+          document.getElementById("nWaiting").textContent = counts.waiting;
+          document.getElementById("nDone").textContent = counts.done;
+          document.getElementById("nProblem").textContent = counts.problem;
+          var tiles = document.getElementById("stats").querySelectorAll(".stat");
+          for (var i=0;i<tiles.length;i++){
+            tiles[i].classList.toggle("on", tiles[i].getAttribute("data-filter") === filter);
+          }
+          document.getElementById("resetFilter").classList.toggle("show", filter !== "all");
+          var mutedCount = 0;
+          sessions.forEach(function(s){ if (mutedSet[s.session_id]) mutedCount++; });
+          document.getElementById("listMeta").textContent =
+            sessions.length + " 个 · " + (mutedCount ? mutedCount + " 个已静音 · " : "") + "最近 48 小时" + (filter !== "all" ? " · 已筛选" : "");
+          var allMuted = sessions.length > 0 && mutedCount === sessions.length;
+          document.getElementById("muteAllBtn").innerHTML =
+            (allMuted ? bellSvg + "全部恢复播报" : bellOffSvg + "全部静音");
+        }
+
+        /* ---------- 分组列表（滚动位置与折叠状态在重渲染时保留） ---------- */
+        function renderGroups(){
+          var keepScroll = listScroll.scrollTop;
+          var order = [];
+          sessions.forEach(function(s){
+            if (order.indexOf(s.agent || "claude") < 0) order.push(s.agent || "claude");
+          });
+          var html = "";
+          var totalVisible = 0;
+          order.forEach(function(key){
+            var ag = AGENTS[key] || { name:key, color:"#14508C", initial:key.charAt(0).toUpperCase() };
+            var list = sessions.filter(function(s){ return (s.agent || "claude") === key; });
+            var visible = list.filter(function(s){
+              return filter === "all" || (STATUS[s.phase] || STATUS[""]).group === filter;
+            });
+            totalVisible += visible.length;
+            var active = list.filter(function(s){ return (STATUS[s.phase] || STATUS[""]).group === "active"; }).length;
+            var waiting = list.filter(function(s){ return s.phase === "ask"; }).length;
+            var statTxt = [];
+            if (active) statTxt.push(active + " 进行中");
+            if (waiting) statTxt.push(waiting + " 等回复");
+            if (!statTxt.length) statTxt.push("没在忙");
+
+            html += '<section class="group'+(collapsed[key] ? " closed" : "")+'" data-group="'+esc(key)+'" style="'+(visible.length===0 && filter!=="all" ? "display:none" : "")+'">'
+              + '<button type="button" class="group-head" data-toggle="'+esc(key)+'" aria-expanded="'+(collapsed[key] ? "false" : "true")+'">'
+              +   '<span class="glogo" style="background:'+ag.color+'">'+esc(ag.initial)+'</span>'
+              +   '<span class="gname">'+esc(ag.name)+'</span>'
+              +   '<span class="gcount">'+list.length+'</span>'
+              +   '<span class="gstat">'+statTxt.join(" · ")+'</span>'
+              +   '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 9 7 7 7-7"/></svg></span>'
+              + '</button>'
+              + '<div class="rows">';
+            list.forEach(function(s){
+              var hide = filter !== "all" && (STATUS[s.phase] || STATUS[""]).group !== filter;
+              var isMuted = !!mutedSet[s.session_id];
+              var isVoice = voice && s.session_id === voice.session_id;
+              var isTarget = !!s.is_target;
+              html += '<div class="row'+(isVoice ? " is-speaker" : "")+(isMuted ? " muted" : "")+(hide ? " hidden-by-filter" : "")+'" data-row="'+esc(s.session_id)+'">'
+                + statusChip(s.phase || "")
+                + '<div class="row-main">'
+                +   '<div class="row-title"><span class="tt">'+esc(s.title || "(无标题)")+'</span>'
+                +     (isVoice ? '<span class="spk">'+speakerSvg+'音箱在用</span>' : "")
+                +     (isTarget ? '<span class="tgt">'+targetSvg+'语音目标</span>' : "")
+                +     (isMuted ? '<span class="muted-tag">已静音</span>' : "")
+                +   '</div>'
+                +   '<div class="row-sub">'+esc(s.project || "")
+                +     (s.step ? ' · <span class="tool">'+esc(s.step)+'</span>' : "")
+                +   '</div>'
+                + '</div>'
+                + '<span class="row-time">'+esc(ago(s.updated))+'</span>'
+                + (s.can_target
+                  ? '<button type="button" class="target-btn'+(isTarget ? " is-target" : "")+'" data-target="'+esc(s.session_id)+'" title="'
+                  +   (isTarget ? "当前语音目标：音箱下任务会续接这个窗口。点一下取消目标" : "设为语音目标：以后音箱下任务续接这个窗口")
+                  +   '" aria-label="'+(isTarget ? "取消语音目标：" : "设为语音目标：")+esc(s.title || "")+'">'
+                  +   targetSvg
+                  + '</button>'
+                  : "")
+                + '<button type="button" class="mute-btn'+(isMuted ? " is-muted" : "")+'" data-mute="'+esc(s.session_id)+'" title="'
+                +   (isMuted ? "已静音：这个会话的进展不会念出来。点一下恢复播报" : "会播报：有需要你知道的进展就念出来。点一下静音")
+                +   '" aria-label="'+(isMuted ? "恢复播报：" : "静音：")+esc(s.title || "")+'">'
+                +   (isMuted ? bellOffSvg : bellSvg)
+                + '</button>'
+                + '</div>';
+            });
+            html += '</div></section>';
+          });
+          groupsEl.innerHTML = html;
+          emptyEl.style.display = totalVisible === 0 ? "block" : "none";
+          listScroll.scrollTop = keepScroll;
+        }
+
+        function renderAll(){ renderCurrent(); renderStats(); renderGroups(); }
+
+        /* ---------- 交互 ---------- */
+        groupsEl.addEventListener("click", function(e){
+          var tgtBtn = e.target.closest("[data-target]");
+          if (tgtBtn){
+            var sid = tgtBtn.getAttribute("data-target");
+            var cur = voice && voice.target_session_id;
+            var want = (cur === sid) ? "" : sid;
+            post("/target", { session_id: want }).then(function(r){
+              if (r && r.ok === false){
+                toast(r.error || "这个会话不能设为语音目标");
+                tick();
+                return;
+              }
+              toast(want ? "已设为语音目标，以后音箱下任务续接这个窗口" : "已取消语音目标，音箱用原来的固定会话");
+              tick();
+            }).catch(function(){
+              toast("设目标失败：连不上桥");
+            });
+            return;
+          }
+          var head = e.target.closest("[data-toggle]");
+          if (head){
+            var key = head.getAttribute("data-toggle");
+            collapsed[key] = !collapsed[key];
+            renderGroups();
+            return;
+          }
+          var mb = e.target.closest("[data-mute]");
+          if (mb){
+            var sid = mb.getAttribute("data-mute");
+            var s = byId(sid);
+            if (!s) return;
+            var want = !mutedSet[sid];
+            post("/muted", { session_id: sid, muted: want }).then(function(r){
+              mutedSet = {};
+              (r.muted || []).forEach(function(id){ mutedSet[id] = true; });
+              renderStats();
+              renderGroups();
+              toast(want
+                ? "已静音「" + (s.title || "") + "」：它的进展不再念出来"
+                : "已恢复播报「" + (s.title || "") + "」：有需要你知道的进展会念出来");
+            }).catch(function(){
+              toast("静音失败：连不上桥");
+            });
+          }
+        });
+
+        document.getElementById("muteAllBtn").addEventListener("click", function(){
+          var anyUnmuted = sessions.some(function(s){ return !mutedSet[s.session_id]; });
+          var jobs = sessions.map(function(s){
+            return post("/muted", { session_id: s.session_id, muted: anyUnmuted });
+          });
+          Promise.all(jobs).then(function(){
+            return get("/muted");
+          }).then(function(r){
+            mutedSet = {};
+            (r.muted || []).forEach(function(id){ mutedSet[id] = true; });
+            renderStats();
+            renderGroups();
+            toast(anyUnmuted ? "已全部静音：所有会话的进展都不再念出来" : "已全部恢复播报：有需要你知道的进展都会念出来");
+          }).catch(function(){
+            toast("操作失败：连不上桥");
+          });
+        });
+
+        document.getElementById("stats").addEventListener("click", function(e){
+          var tile = e.target.closest("[data-filter]");
+          if (!tile) return;
+          var f = tile.getAttribute("data-filter");
+          filter = (filter === f) ? "all" : f;
+          renderStats();
+          renderGroups();
+        });
+        document.getElementById("resetFilter").addEventListener("click", function(){
+          filter = "all";
+          renderStats();
+          renderGroups();
+        });
+
+        var replyBox = document.getElementById("replyBox");
+        var replyToggle = document.getElementById("replyToggle");
+        replyToggle.addEventListener("click", function(){
+          var open = replyBox.classList.toggle("open");
+          replyToggle.textContent = open ? "收起" : "展开";
+        });
+
+        /* ---------- 桥状态 ---------- */
+        var pill = document.getElementById("bridgePill");
+        var stateTxt = document.getElementById("bridgeState");
+        var startBtn = document.getElementById("startBtn");
+        var stopBtn = document.getElementById("stopBtn");
+        function setBridge(on, ver, lanIp){
+          bridgeOn = on;
+          pill.classList.toggle("off", !on);
+          stateTxt.textContent = on ? "运行中" : "已停止";
+          document.getElementById("bridgeVer").textContent = ver ? ("v" + ver) : "";
+          document.getElementById("bridgeAddr").textContent = lanIp ? ("http://" + lanIp + ":8090") : "http://127.0.0.1:8090";
+          startBtn.disabled = on;
+          stopBtn.disabled = !on;
+          document.getElementById("refreshNote").textContent = on ? "每 2 秒刷新 · 刚刚" : "已停止刷新";
+          refreshSec = 0;
+          if (!on){
+            sessions = [];
+            voice = null;
+            pendingCount = 0;
+            renderAll();
+          }
+        }
+        function callJsApi(name){
+          // pywebview 新版把接口放在 window.pywebview.api，旧版在 .js_api；两处都认。
+          var api = window.pywebview && (window.pywebview.api || window.pywebview.js_api);
+          if (api && api[name]){
+            return api[name]();
+          }
+          return Promise.reject(new Error("no js_api"));
+        }
+        startBtn.addEventListener("click", function(){
+          callJsApi("start_bridge").then(function(){
+            toast("正在启动桥…");
+          }).catch(function(){
+            toast("只能在桌面插件里启动桥");
+          });
+        });
+        stopBtn.addEventListener("click", function(){
+          callJsApi("stop_bridge").then(function(){
+            toast("正在停止桥…");
+          }).catch(function(){
+            toast("只能在桌面插件里停止桥");
+          });
+        });
+
+        document.getElementById("copyAddr").addEventListener("click", function(){
+          var addr = document.getElementById("bridgeAddr").textContent;
+          function done(){ toast("桥地址已复制：" + addr); }
+          if (navigator.clipboard && navigator.clipboard.writeText){
+            navigator.clipboard.writeText(addr).then(done, done);
+          } else { done(); }
+        });
+
+        /* ---------- 云端语音识别模型：检测 + 下拉选择 ---------- */
+        var asrSel = document.getElementById("asrModelSel");
+        var detectBtn = document.getElementById("detectModelsBtn");
+        detectBtn.addEventListener("click", function(){
+          detectBtn.disabled = true;
+          asrSel.innerHTML = '<option value="">正在拉取模型列表…</option>';
+          get("/cloud_models").then(function(r){
+            if (!r.ok || !r.models || r.models.length === 0){
+              asrSel.innerHTML = '<option value="">拉取失败</option>';
+              toast(r.error || "拉取模型列表失败：请先在 Web88 配好 key 与地址并说一句话");
+              detectBtn.disabled = false;
+              return;
+            }
+            var html = "";
+            r.models.forEach(function(m){
+              html += '<option value="'+esc(m)+'">'+esc(m)+'</option>';
+            });
+            asrSel.innerHTML = html;
+            asrSel.disabled = false;
+            // 缺省：已保存的优先，其次桥的缺省模型（在列表里才用），否则第一个。
+            var pick = "";
+            if (r.saved && r.models.indexOf(r.saved) >= 0) pick = r.saved;
+            else if (r.default && r.models.indexOf(r.default) >= 0) pick = r.default;
+            else pick = r.models[0];
+            asrSel.value = pick;
+            toast("已拉取 " + r.models.length + " 个模型，当前用 " + pick);
+            detectBtn.disabled = false;
+          }).catch(function(){
+            asrSel.innerHTML = '<option value="">拉取失败</option>';
+            toast("拉取失败：连不上桥");
+            detectBtn.disabled = false;
+          });
+        });
+        asrSel.addEventListener("change", function(){
+          var m = asrSel.value;
+          if (!m) return;
+          post("/cloud_model", { asr_model: m }).then(function(){
+            toast("已保存云端语音识别模型：" + m + "，下次说话就用它");
+          }).catch(function(){
+            toast("保存失败：连不上桥");
+          });
+        });
+
+        /* ---------- 每 2 秒刷新 ---------- */
+        function getMuted(){
+          // 旧版桥（0.2.15 之前）没有 /muted，404 时当作“都没静音”，
+          // 别让这一个接口拖垮整轮刷新。
+          return get("/muted").catch(function(){ return { muted: [] }; });
+        }
+        function tick(){
+          Promise.all([get("/health"), get("/status"), get("/sessions"), getMuted()])
+            .then(function(res){
+              var h = res[0], s = res[1], ss = res[2], m = res[3];
+              setBridge(true, h.version, h.lan_ip);
+              voice = s || null;
+              pendingCount = h.pending || 0;
+              sessions = (ss.sessions || []).slice();
+              mutedSet = {};
+              (m.muted || []).forEach(function(id){ mutedSet[id] = true; });
+              refreshSec += 2;
+              document.getElementById("refreshNote").textContent =
+                "每 2 秒刷新 · " + (refreshSec <= 2 ? "刚刚" : refreshSec + " 秒前");
+              renderAll();
+            })
+            .catch(function(){
+              setBridge(false);
+            });
+        }
+        tick();
+        setInterval(tick, 5000);
+      })();
+    </script>
+  </body>
+</html>
