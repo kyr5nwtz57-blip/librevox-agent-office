@@ -1,4 +1,4 @@
-' LibreVox Agent Office 0.2.17 - the only file you double-click.
+' LibreVox Agent Office 0.2.61 - the only file you double-click.
 ' First run: creates the Python environment and installs dependencies
 ' (a few minutes, a popup tells you when it is done). After that it
 ' starts the bridge hidden in the background and opens the desktop
@@ -76,19 +76,108 @@ Sub EnsureAutoStart()
   On Error GoTo 0
 End Sub
 
-Function RunSetup()
-  Dim cmd, pyCmd
+' Returns the Python command to use ("py -3.13" or "python"), or ""
+' if no Python 3.13 or newer is available. Plain "python" is only
+' accepted after checking its version, so an old Python 3.8 is never
+' silently used to build a broken environment.
+Function FindPython()
+  Dim rc, f, ver, parts, major, minor
+  FindPython = ""
+  ' Prefer the py launcher with 3.13.
+  rc = shell.Run("cmd /c ""py -3.13 --version >nul 2>&1""", 0, True)
+  If rc = 0 Then
+    FindPython = "py -3.13"
+    Exit Function
+  End If
+  ' Fall back to plain python, but only if it is 3.13 or newer.
+  If Not fso.FolderExists(dataDir) Then fso.CreateFolder(dataDir)
+  rc = shell.Run("cmd /c ""python --version > """ & dataDir & "\pyver.txt"" 2>&1""", 0, True)
+  If rc = 0 And fso.FileExists(dataDir & "\pyver.txt") Then
+    Set f = fso.OpenTextFile(dataDir & "\pyver.txt", 1)
+    ver = ""
+    If Not f.AtEndOfStream Then ver = Trim(f.ReadLine())
+    f.Close
+    On Error Resume Next
+    fso.DeleteFile dataDir & "\pyver.txt", True
+    On Error GoTo 0
+    ' ver looks like "Python 3.13.1".
+    If Left(ver, 7) = "Python " Then
+      parts = Split(Mid(ver, 8), ".")
+      If UBound(parts) >= 1 Then
+        major = CInt(parts(0))
+        minor = CInt(parts(1))
+        If major > 3 Or (major = 3 And minor >= 13) Then
+          FindPython = "python"
+          Exit Function
+        End If
+      End If
+    End If
+  End If
+End Function
+
+Function RunSetup(pyCmd)
+  Dim cmd, f, line, pkg, tmpDir, env, origTemp, origTmp
   RunSetup = False
   If Not fso.FolderExists(dataDir) Then fso.CreateFolder(dataDir)
-  ' Try py -3.13 first (new Python), fall back to python.
-  pyCmd = "py -3.13"
-  cmd = "cmd /c """ & pyCmd & " --version >nul 2>&1 && " & pyCmd & " -m venv venv > """ & dataDir & "\setup.log"" 2>&1 || python -m venv venv > """ & dataDir & "\setup.log"" 2>&1"""
+  ' Temp on the same drive as the install dir, so pip never moves
+  ' files across drives (WinError 44 on some machines).
+  tmpDir = folder & "\temp"
+  If Not fso.FolderExists(tmpDir) Then fso.CreateFolder(tmpDir)
+  Set env = shell.Environment("Process")
+  origTemp = env("TEMP")
+  origTmp = env("TMP")
+  env("TEMP") = tmpDir
+  env("TMP") = tmpDir
+  cmd = "cmd /c """ & pyCmd & " -m venv venv > """ & dataDir & "\setup.log"" 2>&1"""
   shell.Run cmd, 0, True
-  If Not fso.FileExists(venvPython) Then Exit Function
-  cmd = "cmd /c """"" & venvPython & """ -m pip install -r requirements.txt >> """ & dataDir & "\setup.log"" 2>&1"""
-  shell.Run cmd, 0, True
+  If Not fso.FileExists(venvPython) Then
+    env("TEMP") = origTemp
+    env("TMP") = origTmp
+    Exit Function
+  End If
+  ' Install packages one at a time: installing several at once fails
+  ' with WinError 44 on some machines. Skip blank lines and comments.
+  Set f = fso.OpenTextFile(folder & "\requirements.txt", 1)
+  Do While Not f.AtEndOfStream
+    line = Trim(f.ReadLine())
+    If line <> "" And Left(line, 1) <> "#" Then
+      pkg = Split(line, " ")(0)
+      cmd = "cmd /c """"" & venvPython & """ -m pip install " & pkg & " >> """ & dataDir & "\setup.log"" 2>&1"""
+      shell.Run cmd, 0, True
+    End If
+  Loop
+  f.Close
+  env("TEMP") = origTemp
+  env("TMP") = origTmp
+  On Error Resume Next
+  fso.DeleteFolder tmpDir, True
+  On Error GoTo 0
   If fso.FileExists(venvPythonw) Then RunSetup = True
 End Function
+
+' If the Python environment is missing, this copy is not in a working
+' install (for example it was extracted into a subfolder) or it is a
+' first install. Say so plainly instead of failing later.
+If Not fso.FileExists(venvPythonw) Then
+  If CheckHealth() Then
+    MsgBox "This file is not in the install folder: the Python environment was not found." & vbCrLf & "Double-click the Agent-Office.vbs in the install folder itself, not the one in a subfolder.", vbExclamation, "LibreVox Agent Office"
+    WScript.Quit
+  Else
+    Dim pyCmd
+    pyCmd = FindPython()
+    If pyCmd = "" Then
+      If MsgBox("Python 3.13 or newer is needed to install." & vbCrLf & "Download it from python.org (tick Add Python to PATH during install), then double-click this file again." & vbCrLf & vbCrLf & "Open the download page now?", vbYesNo + vbQuestion, "LibreVox Agent Office") = vbYes Then
+        shell.Run "https://www.python.org/downloads/"
+      End If
+      WScript.Quit
+    End If
+    MsgBox "First start: installing the Python environment (a few minutes)." & vbCrLf & "Another popup will tell you when it is ready.", vbInformation, "LibreVox Agent Office"
+    If Not RunSetup(pyCmd) Then
+      MsgBox "Install failed. See data\setup.log (send me the last lines).", vbExclamation, "LibreVox Agent Office"
+      WScript.Quit
+    End If
+  End If
+End If
 
 ' Already running? Offer to stop it.
 If CheckHealth() Then
@@ -106,15 +195,6 @@ If CheckHealth() Then
   Else
     OpenWidget()
   WScript.Quit
-End If
-
-' First run: no environment yet, install it (a few minutes).
-If Not fso.FileExists(venvPythonw) Then
-  MsgBox "First start: installing the Python environment (a few minutes)." & vbCrLf & "Another popup will tell you when it is ready.", vbInformation, "LibreVox Agent Office"
-  If Not RunSetup() Then
-    MsgBox "Install failed. See data\setup.log (send me the last lines).", vbExclamation, "LibreVox Agent Office"
-    WScript.Quit
-  End If
 End If
 
 ' Start hidden in the background.
