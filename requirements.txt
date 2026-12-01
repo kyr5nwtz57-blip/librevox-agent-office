@@ -1,6 +1,10 @@
-flask
-waitress
-pywebview
-zstandard
+# 需要 Python 3.13 或更新（Agent-Office.vbs 只认 3.13+，旧版 Python
+# 绝不能用来建环境）。不写死版本号，只写下限：实测能装的版本是
+# flask 3.1.3 / waitress 3.0.2 / pywebview 6.2.1 / zstandard 0.25.0。
+flask>=3.1
+waitress>=3.0
+pywebview>=6.0
+zstandard>=0.25
 # 0.2.57：本地 ASR 已删（Zipformer 连简单任务都听劈），sherpa-onnx
 # 依赖一并删掉；识别只走云端大模型（用户自填 key）。
+# 不用加 numpy：桥里 decode_wav 已没人调，不是运行时依赖。

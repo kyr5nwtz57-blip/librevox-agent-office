@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LibreVox Agent Office — 桌面插件（0.2.17）。
+"""LibreVox Agent Office — 桌面插件（0.2.65）。
 
 WebView2 独立桌面窗口（452x664），渲染 widget.html（白底、海军蓝 #14508C，
 小仪表盘：桥状态、当前会话、按 agent 分组的会话列表、静音开关）。
@@ -35,9 +35,30 @@ def _log(msg):
         pass
 
 
+def _msgbox(text):
+    """跑在 pythonw 下（无控制台），出错不能只写日志：用户什么都看不到。
+    尽量弹一个 Windows 提示框说清下一步；弹不出来就算了，不阻塞。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            0, text, "LibreVox Agent Office", 0x30)  # MB_ICONEXCLAMATION
+    except Exception:
+        pass
+
+
 def _start_bridge():
     venv_pythonw = BASE / "venv" / "Scripts" / "pythonw.exe"
     py_file = BASE / "librevox_agent_office.py"
+    # 先验环境：pythonw 不在说明安装目录不对（解压进了子文件夹）或
+    # 安装没完成；直接 Popen 只会静默失败，插件里点“启动”也没反应。
+    if not venv_pythonw.is_file():
+        _log("start_bridge: venv pythonw missing: " + str(venv_pythonw))
+        return False
+    if not py_file.is_file():
+        _log("start_bridge: bridge script missing: " + str(py_file))
+        return False
     try:
         kwargs = {}
         if sys.platform == "win32":
@@ -53,12 +74,14 @@ def _start_bridge():
 
 def _stop_bridge():
     try:
+        # 杀掉 8090 上所有监听进程（不只第一个）：旧桥没退干净时会留
+        # 一个僵尸占着端口，只杀第一个新桥还是起不来。
         subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "$p = Get-NetTCPConnection -LocalPort 8090 -State Listen "
-             "-ErrorAction SilentlyContinue | Select-Object -First 1 "
-             "-ExpandProperty OwningProcess; "
-             "if ($p) { Stop-Process -Id $p -Force }"],
+             "Get-NetTCPConnection -LocalPort 8090 -State Listen "
+             "-ErrorAction SilentlyContinue | ForEach-Object { "
+             "Stop-Process -Id $_.OwningProcess -Force "
+             "-ErrorAction SilentlyContinue }"],
             capture_output=True, timeout=10)
         return True
     except Exception:
@@ -68,9 +91,15 @@ def _stop_bridge():
 
 class Api:
     """暴露给 widget.html 的 JS 调用的方法（启动/停止桥）。
-    pywebview 会在后台线程调它们；这里再起一个线程，不堵住界面。"""
+    pywebview 会在后台线程调它们；这里再起一个线程，不堵住界面。
+    start_bridge 返回 False 表示环境不全（插件里会提示重装），
+    别永远回 True——否则启动失败用户也只看到一句“正在启动桥…”。"""
 
     def start_bridge(self):
+        if not (BASE / "venv" / "Scripts" / "pythonw.exe").is_file():
+            return False
+        if not (BASE / "librevox_agent_office.py").is_file():
+            return False
         threading.Thread(target=_start_bridge, daemon=True).start()
         return True
 
@@ -84,9 +113,11 @@ def main():
         import webview
     except Exception:
         _log("pywebview import failed:\n" + traceback.format_exc())
+        _msgbox("插件打不开：pywebview 没装好。\n\n请双击 Agent-Office.vbs 重新安装一次（安装日志在 data\\setup.log）。\n还不行请把 data\\widget.log 发给客服。")
         return
     if not WIDGET_HTML.is_file():
         _log("widget.html missing: " + str(WIDGET_HTML))
+        _msgbox("找不到 widget.html。\n\n请确认是在安装目录根目录双击 Agent-Office.vbs，不要点子文件夹里的。")
         return
     try:
         url = WIDGET_HTML.as_uri()
@@ -119,6 +150,7 @@ def main():
         webview.start()
     except Exception:
         _log(traceback.format_exc())
+        _msgbox("插件窗口打不开，可能是 WebView2 运行环境有问题。\n\n请先双击 Agent-Office.vbs 重装一次；还不行请把 data\\widget.log 发给客服。")
 
 
 if __name__ == "__main__":

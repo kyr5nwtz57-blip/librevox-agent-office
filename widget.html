@@ -336,6 +336,11 @@
         max-width:calc(100vw - 32px);text-align:center;
       }
       .toast.show{opacity:1;transform:translate(-50%,0)}
+      .bridge-down{
+        margin-top:8px;background:var(--red-bg);color:#A02C2C;
+        font-size:12.5px;font-weight:600;line-height:1.55;
+        border-radius:8px;padding:8px 11px;
+      }
 
       @media (hover:none){
         .row .switch{display:inline-flex}
@@ -383,6 +388,7 @@
                 </button>
               </span>
             </div>
+            <div class="bridge-down" id="bridgeDownNote" style="display:none">桥没在运行：请双击 Agent-Office.vbs 启动它，启动后这里会自动恢复；不用重装，也不用动音箱。</div>
           </div>
 
           <!-- ② 状态计数（点一下就是筛选） -->
@@ -515,21 +521,42 @@
           var s = STATUS[ph] || STATUS[""];
           return '<span class="st '+s.cls+'"><span class="sd"></span>'+s.label+'</span>';
         }
-        function get(path){
-          return fetch(BASE + path).then(function(r){
-            if (!r.ok) throw new Error("HTTP " + r.status);
-            return r.json();
+        function asArray(x){
+          return (x && Object.prototype.toString.call(x) === "[object Array]") ? x : [];
+        }
+        // 带超时：桥卡住不回时不等死，8 秒就当断线处理，下一轮继续重试。
+        // 桥回了 4xx/5xx 时把桥给的中文原因带出来，别让界面瞎猜成“连不上桥”。
+        function fetchJson(path, opts, timeoutMs){
+          var ctrl = ("AbortController" in window) ? new AbortController() : null;
+          var timer = null;
+          if (ctrl){ timer = setTimeout(function(){ ctrl.abort(); }, timeoutMs || 8000); }
+          var o = { signal: ctrl ? ctrl.signal : undefined };
+          if (opts){ for (var k in opts) o[k] = opts[k]; }
+          return fetch(BASE + path, o).then(function(r){
+            if (timer) clearTimeout(timer);
+            return r.json()["catch"](function(){ return {}; }).then(function(j){
+              if (!r.ok){
+                var e = new Error((j && j.error) || ("HTTP " + r.status));
+                e.serverError = !!(j && j.error);
+                e.status = r.status;
+                throw e;
+              }
+              return j;
+            });
+          }, function(err){
+            if (timer) clearTimeout(timer);
+            throw err;
           });
         }
+        function get(path, timeoutMs){
+          return fetchJson(path, null, timeoutMs);
+        }
         function post(path, body){
-          return fetch(BASE + path, {
+          return fetchJson(path, {
             method:"POST",
             headers:{ "Content-Type":"application/json" },
             body:JSON.stringify(body)
-          }).then(function(r){
-            if (!r.ok) throw new Error("HTTP " + r.status);
-            return r.json();
-          });
+          }, 8000);
         }
 
         var speakerSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M11 5 6 9H3v6h3l5 4z"/></svg>';
@@ -558,8 +585,12 @@
           var isVoiceSession = !!(voiceS && s && s.session_id === voiceS.session_id);
           var badge = card.querySelector(".speaker-badge");
           if (!s){
+            var labelEl0 = card.querySelector(".cur-label");
+            if (labelEl0) labelEl0.textContent = "还没有语音对话";
             document.getElementById("curTitle").textContent = "还没有语音对话";
-            document.getElementById("curSub").textContent = "喊一声“小爱同学，叫小黑干活”开始说话";
+            document.getElementById("curSub").textContent = bridgeOn
+              ? "喊一声“小爱同学，叫小黑干活”开始说话"
+              : "桥没在运行：双击 Agent-Office.vbs 启动，启动后这里自动恢复";
             document.getElementById("stepper").innerHTML = "";
             var stEl = document.getElementById("curStatus");
             stEl.className = "st stopped";
@@ -567,6 +598,7 @@
             document.getElementById("curDoing").textContent = "";
             document.getElementById("curTool").textContent = "";
             document.getElementById("curReply").textContent = "";
+            document.getElementById("replyBox").style.display = "none";
             badge.style.display = "none";
             card.classList.toggle("stopped", !bridgeOn);
             renderQueue();
@@ -742,10 +774,12 @@
                 tick();
                 return;
               }
+              // 刚设好的目标，下一轮刷新时核对它还在不在列表里；
+              // 会话被删了目标就悬空，界面要明说，不能悄悄丢了。
               toast(want ? "已设为语音目标，以后音箱下任务续接这个窗口" : "已取消语音目标，音箱用原来的固定会话");
               tick();
-            }).catch(function(){
-              toast("设目标失败：连不上桥");
+            }).catch(function(err){
+              toast(err && err.serverError ? err.message : "设目标失败：连不上桥，请检查桥在不在运行");
             });
             return;
           }
@@ -763,15 +797,19 @@
             if (!s) return;
             var want = !mutedSet[sid];
             post("/muted", { session_id: sid, muted: want }).then(function(r){
+              if (!r || r.ok === false){
+                toast((r && r.error) || "操作失败，请重新再试一次");
+                return;
+              }
               mutedSet = {};
-              (r.muted || []).forEach(function(id){ mutedSet[id] = true; });
+              asArray(r.muted).forEach(function(id){ mutedSet[id] = true; });
               renderStats();
               renderGroups();
               toast(want
                 ? "已静音「" + (s.title || "") + "」：它的进展不再念出来"
                 : "已恢复播报「" + (s.title || "") + "」：有需要你知道的进展会念出来");
-            }).catch(function(){
-              toast("静音失败：连不上桥");
+            }).catch(function(err){
+              toast(err && err.serverError ? err.message : "静音失败：连不上桥，请检查桥在不在运行");
             });
           }
         });
@@ -784,13 +822,17 @@
           Promise.all(jobs).then(function(){
             return get("/muted");
           }).then(function(r){
+            if (!r || r.ok === false){
+              toast((r && r.error) || "操作失败，请重新再试一次");
+              return;
+            }
             mutedSet = {};
-            (r.muted || []).forEach(function(id){ mutedSet[id] = true; });
+            asArray(r.muted).forEach(function(id){ mutedSet[id] = true; });
             renderStats();
             renderGroups();
             toast(anyUnmuted ? "已全部静音：所有会话的进展都不再念出来" : "已全部恢复播报：有需要你知道的进展都会念出来");
-          }).catch(function(){
-            toast("操作失败：连不上桥");
+          }).catch(function(err){
+            toast(err && err.serverError ? err.message : "操作失败：连不上桥，请检查桥在不在运行");
           });
         });
 
@@ -820,6 +862,7 @@
         var stateTxt = document.getElementById("bridgeState");
         var startBtn = document.getElementById("startBtn");
         var stopBtn = document.getElementById("stopBtn");
+        var bridgeDownNote = document.getElementById("bridgeDownNote");
         function setBridge(on, ver, lanIp){
           bridgeOn = on;
           pill.classList.toggle("off", !on);
@@ -829,6 +872,7 @@
           startBtn.disabled = on;
           stopBtn.disabled = !on;
           document.getElementById("refreshNote").textContent = on ? "每 2 秒刷新 · 刚刚" : "已停止刷新";
+          bridgeDownNote.style.display = on ? "none" : "";
           refreshSec = 0;
           if (!on){
             sessions = [];
@@ -836,6 +880,13 @@
             pendingCount = 0;
             renderAll();
           }
+        }
+        // 只断了一轮：先别清空列表（可能是网络抖一下），只把状态条改成
+        // “连接中断”，下一轮还不通才按已停止处理。
+        function setBridgeDegraded(){
+          pill.classList.add("off");
+          stateTxt.textContent = "连接中断";
+          document.getElementById("refreshNote").textContent = "连不上桥，正在重试…";
         }
         function callJsApi(name){
           // pywebview 新版把接口放在 window.pywebview.api，旧版在 .js_api；两处都认。
@@ -846,14 +897,23 @@
           return Promise.reject(new Error("no js_api"));
         }
         startBtn.addEventListener("click", function(){
-          callJsApi("start_bridge").then(function(){
+          callJsApi("start_bridge").then(function(ok){
+            if (ok === false){
+              toast("启动失败：找不到 Python 环境，请双击 Agent-Office.vbs 重新安装");
+              return;
+            }
+            startPending = true;
             toast("正在启动桥…");
           }).catch(function(){
             toast("只能在桌面插件里启动桥");
           });
         });
         stopBtn.addEventListener("click", function(){
-          callJsApi("stop_bridge").then(function(){
+          callJsApi("stop_bridge").then(function(ok){
+            if (ok === false){
+              toast("停止失败：请先关掉这个窗口再试，还不行就重启电脑");
+              return;
+            }
             toast("正在停止桥…");
           }).catch(function(){
             toast("只能在桌面插件里停止桥");
@@ -874,70 +934,124 @@
         detectBtn.addEventListener("click", function(){
           detectBtn.disabled = true;
           asrSel.innerHTML = '<option value="">正在拉取模型列表…</option>';
-          get("/cloud_models").then(function(r){
-            if (!r.ok || !r.models || r.models.length === 0){
+          // 桥最多等服务商 15 秒，这里给 20 秒超时，免得界面一直卡在“正在拉取”。
+          get("/cloud_models", 20000).then(function(r){
+            detectBtn.disabled = false;
+            // 下拉只列“能听语音”的模型（audio_models）；桥没挑出来时才
+            // 列全部模型让用户自己试，别让用户选个听不了的还不知道。
+            var audio = asArray(r.audio_models);
+            var list = audio.length ? audio : asArray(r.models);
+            if (!list.length){
               asrSel.innerHTML = '<option value="">拉取失败</option>';
-              toast(r.error || "拉取模型列表失败：请先在 Web88 配好 key 与地址并说一句话");
-              detectBtn.disabled = false;
+              toast(r.error || "拉取失败：请先在 Web88 里把云端 Key 和云端地址填好，再点检测");
               return;
             }
             var html = "";
-            r.models.forEach(function(m){
+            list.forEach(function(m){
               html += '<option value="'+esc(m)+'">'+esc(m)+'</option>';
             });
             asrSel.innerHTML = html;
             asrSel.disabled = false;
             // 缺省：已保存的优先，其次桥的缺省模型（在列表里才用），否则第一个。
             var pick = "";
-            if (r.saved && r.models.indexOf(r.saved) >= 0) pick = r.saved;
-            else if (r.default && r.models.indexOf(r.default) >= 0) pick = r.default;
-            else pick = r.models[0];
+            if (r.saved && list.indexOf(r.saved) >= 0) pick = r.saved;
+            else if (r.default && list.indexOf(r.default) >= 0) pick = r.default;
+            else pick = list[0];
             asrSel.value = pick;
-            toast("已拉取 " + r.models.length + " 个模型，当前用 " + pick);
+            if (r.ok === false){
+              toast((r.error || "服务商列表里没有已知能听语音的模型") + "；已把全部模型列出来，选一个试试，说话没反应就换一个");
+            } else if (audio.length){
+              toast("已拉取 " + audio.length + " 个能听语音的模型，当前用 " + pick);
+            } else {
+              toast("已拉取 " + list.length + " 个模型，当前用 " + pick + "（没分出哪些能听，说话没反应就换一个）");
+            }
+          }).catch(function(err){
             detectBtn.disabled = false;
-          }).catch(function(){
             asrSel.innerHTML = '<option value="">拉取失败</option>';
-            toast("拉取失败：连不上桥");
-            detectBtn.disabled = false;
+            if (err && err.name === "AbortError") toast("检测超时：服务商半天没回，请检查 Web88 里填的云端地址，再点一次检测");
+            else toast("拉取失败：桥没在运行，请先双击 Agent-Office.vbs 启动桥，再点检测");
           });
         });
         asrSel.addEventListener("change", function(){
           var m = asrSel.value;
           if (!m) return;
-          post("/cloud_model", { asr_model: m }).then(function(){
+          post("/cloud_model", { asr_model: m }).then(function(r){
+            if (r && r.ok === false){
+              toast(r.error || "保存失败，请重新选一次");
+              return;
+            }
             toast("已保存云端语音识别模型：" + m + "，下次说话就用它");
-          }).catch(function(){
-            toast("保存失败：连不上桥");
+          }).catch(function(err){
+            toast(err && err.serverError ? err.message : "保存失败：连不上桥，请检查桥在不在运行");
           });
         });
 
         /* ---------- 每 2 秒刷新 ---------- */
+        // downStreak：连续断了几轮。只断一轮先不清空列表（可能是网络抖一下），
+        // 连断两轮才按“桥停了”处理；桥一回来就自动恢复，不用手动刷新。
+        var downStreak = 0;
+        var ticking = false;
+        var startPending = false;   // 点了“启动”后还在等桥起来
+        var warnedTargetSid = "";   // 已提醒过“目标找不到了”的目标，免得每 2 秒喊一次
         function getMuted(){
           // 旧版桥（0.2.15 之前）没有 /muted，404 时当作“都没静音”，
           // 别让这一个接口拖垮整轮刷新。
           return get("/muted").catch(function(){ return { muted: [] }; });
         }
         function tick(){
+          if (ticking) return;  // 上一轮还没回（桥卡住时），不等它，先跳过
+          ticking = true;
           Promise.all([get("/health"), get("/status"), get("/sessions"), getMuted()])
             .then(function(res){
-              var h = res[0], s = res[1], ss = res[2], m = res[3];
+              ticking = false;
+              var h = (res[0] && typeof res[0] === "object") ? res[0] : {};
+              var s = res[1];
+              var ss = (res[2] && typeof res[2] === "object") ? res[2] : {};
+              var m = (res[3] && typeof res[3] === "object") ? res[3] : {};
+              downStreak = 0;
+              startPending = false;
               setBridge(true, h.version, h.lan_ip);
-              voice = s || null;
-              pendingCount = h.pending || 0;
-              sessions = (ss.sessions || []).slice();
+              voice = (s && typeof s === "object") ? s : null;
+              pendingCount = (typeof h.pending === "number") ? h.pending : 0;
+              // 坏数据（null、缺 session_id）直接丢掉，别让一行坏数据
+              // 顶掉整个列表的渲染。
+              sessions = asArray(ss.sessions).filter(function(x){
+                return x && typeof x === "object" && x.session_id;
+              });
               mutedSet = {};
-              (m.muted || []).forEach(function(id){ mutedSet[id] = true; });
+              asArray(m.muted).forEach(function(id){ mutedSet[id] = true; });
+              // 语音目标还在，但列表里找不到了（会话被删了）：明说，别让
+              // 目标悄悄悬空——用户还以为音箱会续接这个窗口。
+              var tgt = voice && voice.target_session_id;
+              if (tgt && !byId(tgt)){
+                if (warnedTargetSid !== tgt){
+                  warnedTargetSid = tgt;
+                  toast("这个语音目标找不到了（会话可能已删除），请重新选一个");
+                }
+              } else {
+                warnedTargetSid = "";
+              }
               refreshSec += 2;
               document.getElementById("refreshNote").textContent =
                 "每 2 秒刷新 · " + (refreshSec <= 2 ? "刚刚" : refreshSec + " 秒前");
               renderAll();
             })
             .catch(function(){
-              setBridge(false);
+              ticking = false;
+              downStreak++;
+              if (downStreak === 1){
+                setBridgeDegraded();
+              } else {
+                if (startPending){
+                  startPending = false;
+                  toast("桥一直没起来：请看 data\\agent-office.log 最后几行，或双击 Agent-Office.vbs 看提示");
+                }
+                setBridge(false);
+              }
             });
         }
         tick();
-        setInterval(tick, 5000);
+        setInterval(tick, 2000);
       })();
     </script>
   </body>
