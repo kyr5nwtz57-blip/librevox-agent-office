@@ -94,11 +94,6 @@
       }
       .addr button:hover{background:var(--navy-soft)}
       .addr button svg{width:12px;height:12px}
-      .model-sel{
-        flex:1;min-width:0;height:24px;border:0;background:transparent;color:var(--ink);
-        font-family:inherit;font-size:12px;font-weight:600;outline:none;cursor:pointer;
-      }
-      .model-sel:disabled{color:var(--ink-3);cursor:default}
       .btn{
         border-radius:8px;font-size:12px;font-weight:600;padding:0 11px;height:30px;flex:none;
         display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;
@@ -113,6 +108,7 @@
       /* ---------- 状态计数（兼筛选） ---------- */
       .stats{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:10px}
       .stat{
+        position:relative;
         border:1px solid var(--line-soft);background:var(--navy-softer);border-radius:10px;
         padding:6px 10px 5px;text-align:left;
       }
@@ -133,79 +129,40 @@
       .current.stopped{opacity:.55}
       .cur-top{display:flex;align-items:center;gap:8px;min-width:0}
       .cur-label{font-size:11px;font-weight:700;color:var(--ink-3);letter-spacing:.04em;flex:none}
-      .cur-title{
-        font-size:14.5px;font-weight:700;line-height:1.3;margin:0;flex:1;min-width:0;
-        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+      .dlg-meta{margin-left:auto;font-size:11px;color:var(--ink-3);white-space:nowrap;flex:none}
+      .dlg-scroll{
+        margin-top:9px;height:264px;overflow-y:auto;overscroll-behavior:contain;
+        scrollbar-width:thin;scrollbar-color:#C3D2E4 transparent;
       }
-      .agent-chip{
-        display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;flex:none;
-        background:#fff;border:1px solid var(--line);color:var(--ink-2);
-        padding:2.5px 8px;border-radius:999px;
+      .dlg-scroll::-webkit-scrollbar{width:8px}
+      .dlg-scroll::-webkit-scrollbar-thumb{background:#C3D2E4;border-radius:4px}
+      .dlg-scroll::-webkit-scrollbar-track{background:transparent}
+      .dlg-empty{padding:26px 12px;text-align:center;color:var(--ink-3);font-size:12.5px;line-height:1.7}
+      .dlg-turn{margin-bottom:10px}
+      .dlg-turn:last-child{margin-bottom:2px}
+      .dlg-user{display:flex;justify-content:flex-end}
+      .dlg-user span{
+        display:inline-block;max-width:88%;background:var(--navy-soft);color:var(--ink);
+        border-radius:10px 10px 4px 10px;padding:7px 10px;font-size:12.5px;line-height:1.6;
+        overflow-wrap:break-word;
       }
-      .agent-chip .adot{width:7px;height:7px;border-radius:3px}
-      .speaker-badge{
-        display:inline-flex;align-items:center;gap:5px;flex:none;
-        background:var(--navy);color:#fff;font-size:11px;font-weight:700;
-        padding:4px 9px;border-radius:999px;
+      .dlg-pa{display:flex;justify-content:flex-start;margin-top:5px}
+      .dlg-pa .dlg-bubble{
+        max-width:88%;background:#fff;border:1px solid var(--line);color:var(--ink);
+        border-radius:10px 10px 10px 4px;padding:7px 10px;font-size:12.5px;line-height:1.6;
+        overflow-wrap:break-word;
       }
-      .speaker-badge svg{width:12px;height:12px}
-      .speaker-badge .eq{display:inline-flex;gap:2px;align-items:flex-end;height:9px}
-      .speaker-badge .eq i{width:3px;background:#fff;border-radius:1px;animation:eq 1s ease-in-out infinite}
-      .speaker-badge .eq i:nth-child(1){height:5px}
-      .speaker-badge .eq i:nth-child(2){height:9px;animation-delay:.18s}
-      .speaker-badge .eq i:nth-child(3){height:7px;animation-delay:.36s}
-      @keyframes eq{0%,100%{transform:scaleY(.55)}50%{transform:scaleY(1)}}
-      .cur-path{
-        font-size:11px;color:var(--ink-3);margin-top:2px;
-        font-family:"Cascadia Code",Consolas,monospace;
-        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-      }
-
-      .stepper{display:flex;align-items:flex-start;margin:11px 0 2px}
-      .step{flex:1;text-align:center;position:relative;padding:0 1px;min-width:0}
-      .step::before{
-        content:"";position:absolute;top:8px;left:-50%;width:100%;height:2px;background:var(--line);
-      }
-      .step:first-child::before{display:none}
-      .step.done::before{background:var(--navy)}
-      .step .sdot{
-        width:18px;height:18px;border-radius:50%;margin:0 auto 3px;position:relative;z-index:1;
-        display:grid;place-items:center;background:#fff;border:2px solid var(--line);color:var(--ink-3);
-        font-size:9.5px;font-weight:700;
-      }
-      .step .sdot svg{width:9px;height:9px}
-      .step.done .sdot{background:var(--navy);border-color:var(--navy);color:#fff}
-      .step.now .sdot{border-color:var(--navy);color:var(--navy)}
-      .step.now .sdot::after{
-        content:"";position:absolute;inset:-5px;border-radius:50%;
-        border:2px solid rgba(20,80,140,.35);animation:ring 1.6s ease-out infinite;
-      }
-      @keyframes ring{0%{transform:scale(.7);opacity:1}100%{transform:scale(1.15);opacity:0}}
-      .step .slab{font-size:10.5px;color:var(--ink-3);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .step.done .slab{color:var(--ink-2)}
-      .step.now .slab{color:var(--navy);font-weight:700}
-
-      .cur-statusline{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12.5px;min-width:0}
-      .cur-statusline .doing{color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .cur-statusline .tool{font-family:"Cascadia Code",Consolas,monospace;font-size:11px;color:var(--ink-3);flex:none}
-      .reply{margin-top:8px;background:#fff;border:1px solid var(--line-soft);border-radius:9px;padding:8px 11px}
-      .reply .rlab{font-size:10.5px;font-weight:700;color:var(--ink-3);letter-spacing:.05em;display:flex;align-items:center}
-      .reply .rlab button{
-        margin-left:auto;border:0;background:transparent;color:var(--navy);
-        font-size:11px;font-weight:600;padding:0 2px;
-      }
-      .reply-text{
-        font-size:12.5px;line-height:1.6;color:var(--ink);margin-top:2px;
-        display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-      }
-      .reply.open .reply-text{display:block}
-      .queue-line{
-        margin-top:8px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink-2);
-        background:var(--amber-bg);border-radius:8px;padding:6px 10px;
-      }
-      .queue-line svg{width:13px;height:13px;color:var(--amber);flex:none}
-      .queue-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .queue-line b{color:#8A5E08}
+      .dlg-meta-line{font-size:10.5px;color:var(--ink-3);margin-top:3px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+      .dlg-tag{font-size:10px;font-weight:700;border-radius:999px;padding:1px 7px;flex:none}
+      .dlg-tag.t-dispatch{background:var(--navy-soft);color:var(--navy)}
+      .dlg-tag.t-ask{background:var(--amber-bg);color:#8A5E08}
+      .dlg-tag.t-error{background:var(--red-bg);color:#A02C2C}
+      .dlg-tag.t-progress{background:var(--green-bg);color:#146C3C}
+      .dlg-tag.t-reply{background:#EEF2F7;color:var(--ink-2)}
+      .dlg-typing{display:flex;gap:4px;align-items:center;padding:6px 2px;color:var(--ink-3);font-size:12px}
+      .dlg-typing i{width:6px;height:6px;border-radius:50%;background:var(--navy);animation:blink 1.3s infinite}
+      .dlg-typing i:nth-child(2){animation-delay:.2s}
+      .dlg-typing i:nth-child(3){animation-delay:.4s}
 
       /* ---------- 会话列表（固定高度，内部滚动） ---------- */
       .list-head{flex:none;display:flex;align-items:center;gap:8px;margin-top:12px}
@@ -327,6 +284,12 @@
       .empty-filter{
         display:none;padding:20px 14px;text-align:center;color:var(--ink-3);font-size:12.5px;
       }
+      /* 播报队列行：只在会话列表底部出现的一行小字，0 条时整行藏起来 */
+      .queue-line{
+        flex:none;display:flex;align-items:center;gap:6px;margin-top:8px;
+        font-size:11.5px;color:var(--ink-3);line-height:1.55;
+      }
+      .queue-line b{color:#8A5E08}
 
       .toast{
         position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);
@@ -341,6 +304,35 @@
         font-size:12.5px;font-weight:600;line-height:1.55;
         border-radius:8px;padding:8px 11px;
       }
+      /* 插件界面比桥旧：窗口只在打开时读一次 widget.html，部署新版后
+         已经打开的窗口会一直显示旧页面——这条就是给这种情况的明示。 */
+      .stale-note{
+        margin-top:8px;background:var(--amber-bg);color:#8A5E08;
+        font-size:12.5px;font-weight:600;line-height:1.55;
+        border-radius:8px;padding:8px 11px;
+      }
+
+      /* ---------- hover 帮助：平时是实色小圆 ?，一眼能看到，移过去才弹出讲解 ---------- */
+      .help{position:relative;display:inline-flex;flex:none}
+      .help .q{
+        display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;
+        font-size:12px;font-weight:700;line-height:1;color:var(--navy);
+        border:1.5px solid var(--navy);background:var(--navy-soft);cursor:help;flex:none;
+      }
+      .help .q:hover,.help .q:focus{color:#fff;background:var(--navy);border-color:var(--navy);outline:none}
+      .help .tip{
+        display:none;position:absolute;z-index:60;left:50%;transform:translateX(-50%);
+        top:calc(100% + 7px);width:240px;max-width:calc(100vw - 32px);
+        background:var(--ink);color:#fff;font-size:11.5px;font-weight:400;line-height:1.65;
+        padding:8px 10px;border-radius:8px;box-shadow:0 8px 24px rgba(10,35,66,.3);
+        pointer-events:none;white-space:normal;text-align:left;
+      }
+      .help .tip-l{left:0;transform:none}
+      .help .tip-r{left:auto;right:0;transform:none}
+      .help .q:hover + .tip,.help .q:focus + .tip{display:block}
+      /* 行内按钮旁边的 ?：包在按钮外面，点 ? 不会误触按钮 */
+      .help-btn{display:inline-flex;align-items:center;gap:3px;flex:none}
+      .stat .help{position:absolute;top:5px;right:5px}
 
       @media (hover:none){
         .row .switch{display:inline-flex}
@@ -357,14 +349,14 @@
           <!-- ① 桥状态 -->
           <div class="bridge">
             <div class="bridge-row">
-              <span class="status-pill" id="bridgePill"><span class="dot"></span><span id="bridgeState">检查中…</span></span>
-              <span class="ver" id="bridgeVer">…</span>
-              <span class="refresh-note"><span class="live"></span><span id="refreshNote">每 2 秒刷新 · 刚刚</span></span>
+              <span class="status-pill" id="bridgePill"><span class="dot"></span><span id="bridgeState">检查中…</span></span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">桥的状态。显示“运行中”，就是桥正在这台电脑上跑，音箱说的话能传过来、电脑上的助手也能干活；显示“已停止”，就是桥没在跑，语音任务和下面的会话列表都会停住；显示“连接中断”，是这一页暂时连不上桥，多半是网络抖一下，等一会儿会自动恢复，不用马上重装或重启。</span></span>
+              <span class="ver" id="bridgeVer">…</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">现在跑的桥是哪个版本。数字跟你以为的版本对不上时，说明电脑上跑的还是旧桥，先确认旧桥是不是真的停掉了再处理；平时不用管它，只在排问题的时候看一眼。</span></span>
+              <span class="refresh-note"><span class="live"></span><span id="refreshNote">每 2 秒刷新 · 刚刚</span></span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">这一页每 2 秒自动刷新一次，不用手动刷新，数字和状态都是最新的。如果桥停了，这里会变成“已停止刷新”，桥一回来就自动继续。</span></span>
               <button type="button" class="btn btn-primary" id="startBtn" disabled>
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>启动
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>启动<span class="help"><span class="q" tabindex="0">?</span><span class="tip">点一下，在这台电脑上把桥启动起来。桥跑起来后，音箱说的话才能传到电脑上的助手那里；桥已经在跑的时候这个按钮是灰的，点不了。启动失败会在下面弹出原因，按原因处理就行。</span></span>
               </button>
               <button type="button" class="btn btn-ghost" id="stopBtn">
-                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>停止
+                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>停止<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下，把这台电脑上的桥停掉。停掉后音箱的语音任务就派不出去了，下面的会话列表也会清空；想继续用时再点“启动”，音箱不用动、也不用重装。</span></span>
               </button>
             </div>
             <div class="bridge-row">
@@ -373,62 +365,38 @@
                 <button type="button" id="copyAddr" title="复制桥地址，填到音箱 Web88 的脚本设置里">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
                   复制
-                </button>
+                </button><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">这是桥在这台电脑上的地址。点“复制”把它拷下来，填到音箱 Web88 的脚本设置里，音箱才能在局域网里找到这台电脑上的桥；不填或填错，音箱说的话就传不过来。电脑换了网、地址变了，这里显示的也会跟着变，记得去音箱那边同步改一下。</span></span>
               </span>
             </div>
-            <div class="bridge-row">
-              <span class="addr">
-                <span class="addr-text" style="flex:none;font-family:inherit;font-weight:700;color:var(--ink-2)">云端语音</span>
-                <select class="model-sel" id="asrModelSel" disabled title="点“检测”拉取服务商的模型列表，选一个当云端语音识别模型">
-                  <option value="">点“检测”拉取模型列表</option>
-                </select>
-                <button type="button" id="detectModelsBtn" title="从云端服务商拉取模型列表（用 Web88 里配的 key 与地址）">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-                  检测
-                </button>
-              </span>
-            </div>
-            <div class="bridge-down" id="bridgeDownNote" style="display:none">桥没在运行：请双击 Agent-Office.vbs 启动它，启动后这里会自动恢复；不用重装，也不用动音箱。</div>
+            <!-- 0.2.77：云端识别模型下拉已去掉。云端识别固定 qwen3.8-omni-flash
+                 （本地识别是主力、云端只是备用），不在这里调；以前这里选了
+                 也没用（音箱脚本每次都发写死的 qwen 值把它盖掉），还谎称
+                 “下次说话就用它”。大模型（意图判断）在音箱 Web88 里那一个
+                 下拉里选。 -->
+            <div class="bridge-down" id="bridgeDownNote" style="display:none">桥没在运行：请双击 Agent-Office.vbs 启动它，启动后这里会自动恢复；不用重装，也不用动音箱。<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这条提示只在桥没运行时出现，意思是音箱现在连不上这台电脑。按提示里的办法把桥启动起来，这里就会自动恢复；不用重装桥，也不用去动音箱上的设置。</span></span></div>
+            <div class="stale-note" id="staleNote" style="display:none"><span id="staleVer"></span>：请关闭这个窗口，再双击 Agent-Office.vbs 重新打开，语音对话才会显示出来；不用重装，也不用动音箱。<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">插件窗口只在打开那一刻读一次界面文件，之后部署的新版界面不会自己出现在已经打开的窗口里。这条出现，就是窗口里的界面比桥旧了：关掉重开一次，读到的就是新界面。</span></span></div>
           </div>
 
           <!-- ② 状态计数（点一下就是筛选） -->
           <div class="stats" id="stats" role="group" aria-label="按状态筛选会话">
-            <button type="button" class="stat s-active" data-filter="active"><b id="nActive">0</b><span>进行中</span></button>
-            <button type="button" class="stat s-waiting" data-filter="waiting"><b id="nWaiting">0</b><span>等你回复</span></button>
-            <button type="button" class="stat s-done" data-filter="done"><b id="nDone">0</b><span>做完了</span></button>
-            <button type="button" class="stat s-problem" data-filter="problem"><b id="nProblem">0</b><span>出错 / 中断</span></button>
+            <button type="button" class="stat s-active" data-filter="active"><b id="nActive">0</b><span>进行中</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">现在正在想事或正在干活的会话有几个。点一下，只看这些进行中的会话；再点一下，回到看全部。不点也没关系，数字只是告诉你现在有多忙。</span></span></button>
+            <button type="button" class="stat s-waiting" data-filter="waiting"><b id="nWaiting">0</b><span>等你回复</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">在等你回一句话才能继续的会话有几个。点一下，只看这些在等你的；不理它们，它们会一直等着，不会自己往下走——对着音箱回一句就能继续。</span></span></button>
+            <button type="button" class="stat s-done" data-filter="done"><b id="nDone">0</b><span>做完了</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">已经做完了的会话有几个。点一下，只看做完了的；做完了的不会再念，也不会自己重做一遍。</span></span></button>
+            <button type="button" class="stat s-problem" data-filter="problem"><b id="nProblem">0</b><span>出错 / 中断</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">出问题或被中断的会话有几个。点一下，只看这些；点开对应的助手窗口能看到当时卡在哪一句，重新对音箱说一遍就能再试一次。</span></span></button>
           </div>
 
-          <!-- ③ 音箱正在播报（压缩卡） -->
-          <div class="current" id="currentCard">
+          <!-- ③ Personal Agent 语音对话（记忆里的对话轮次；对话框里只留对话，
+               播报队列不在这里显示——有内容时在下面会话列表底部一行小字，
+               0 条时那行藏起来；本地 agent 的播报都在 harness 上下文里） -->
+          <div class="current" id="dialogCard">
             <div class="cur-top">
-              <span class="cur-label">正在播报</span>
-              <h2 class="cur-title" id="curTitle">—</h2>
-              <span class="agent-chip" id="curAgent"><span class="adot"></span><span></span></span>
-              <span class="speaker-badge">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7"/></svg>
-                播报中
-                <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
-              </span>
+              <span class="cur-label">语音对话</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这里是你跟小黑说过的话，按一轮一轮记着：上面是你说的，下面是小黑回的。只留最近 10 轮，旧的会自动顶掉。这里只记对话，不显示播报队列——助手干活的进度播报都在它自己的窗口里，排队等着念的条数在下面会话列表底下看。</span></span>
+              <span class="dlg-meta" id="dlgMeta"></span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">现在这里记了几轮对话、最新一轮是多久以前。数字是空的，就是还没说过话，喊一声就能开始。</span></span>
             </div>
-            <div class="cur-path" id="curSub">—</div>
-
-            <div class="stepper" id="stepper" aria-label="当前进度"></div>
-
-            <div class="cur-statusline">
-              <span class="st working" id="curStatus"><span class="sd"></span><span class="sl">执行中</span></span>
-              <span class="doing" id="curDoing">—</span>
-              <span class="tool" id="curTool"></span>
-            </div>
-
-            <div class="reply" id="replyBox">
-              <div class="rlab">正在念的内容<button type="button" id="replyToggle">展开</button></div>
-              <div class="reply-text" id="curReply">—</div>
-            </div>
-
-            <div class="queue-line" id="queueLine">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
-              <span id="queueText">播报队列 <b>2 条</b>：念完这条，接着念 Qwen「插件点子头脑风暴」和 Claude「手册通用版」——都是等你回复的。已静音的不会进队列。</span>
+            <div class="dlg-scroll" id="dlgScroll">
+              <div id="dlgList"></div>
+              <div class="dlg-empty" id="dlgEmpty">喊一声“小爱同学，叫小黑干活”，开始跟小黑说话<span class="help"><span class="q" tabindex="0">?</span><span class="tip">这里空着，就是还没跟小黑说过话，或者桥刚启动、记录还没读出来。对着音箱喊一声“小爱同学，叫小黑干活”，说完一轮这里就会出现你说的和小黑回的；不用在这里点什么，等着说话就行。</span></span></div>
+              <div class="dlg-empty" id="dlgEmptyOld" style="display:none">桥的版本太旧，还没有对话记录：请把桥更新到 0.2.79 或更新，再重新打开插件。<span class="help"><span class="q" tabindex="0">?</span><span class="tip">这里一直空着，不是因为你没说话，是因为桥太旧、没有对话记录这个接口。桥更新到 0.2.79 或更新、再把插件窗口关掉重开，对话就会出现在这里。</span></span></div>
             </div>
           </div>
 
@@ -436,16 +404,20 @@
           <div class="list-head">
             <span class="lh-title">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
-              全部会话
+              全部会话<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这里列的是电脑上各个助手窗口最近 48 小时里的会话，按助手分了组。上面四个数字点一下能筛，点“看全部”回到全部；列表每 2 秒自动刷新，不用手动翻。</span></span>
             </span>
-            <span class="lh-meta" id="listMeta">—</span>
+            <span class="lh-meta" id="listMeta">—</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">一共多少个会话、有几个已静音，范围是最近 48 小时。超过 48 小时的旧会话不会出现在这里，但助手窗口里本身还在；“已筛选”表示现在只看了其中一部分。</span></span>
             <span class="spacer"></span>
-            <button type="button" class="reset-filter" id="resetFilter">看全部</button>
-            <button type="button" class="mute-all" id="muteAllBtn"></button>
+            <button type="button" class="reset-filter" id="resetFilter">看全部<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下，取消上面四个数字的筛选，回到看全部会话。只在筛过之后才出现，没筛的时候它藏起来，不占地方。</span></span></button>
+            <span class="help help-btn"><button type="button" class="mute-all" id="muteAllBtn"></button><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下，把所有会话的进度播报一次静音：音箱不再念任何一个会话的进展，但助手们手里的活照常干；再点一下，全部恢复播报。只管“念不念”，不管活干不干；想只静音某一个会话，点它那一行里的铃铛。</span></span>
           </div>
           <div class="list-scroll" id="listScroll">
             <div id="groups"></div>
             <div class="empty-filter" id="emptyFilter">这个状态下现在没有会话。</div>
+          </div>
+          <!-- 播报队列：对话框里不放，只在会话列表底部一行小字；0 条时整行藏起来，不留残行 -->
+          <div class="queue-line" id="queueLine" style="display:none">
+            <span id="queueText"></span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">现在排队等着念出来的进度播报有几条。音箱一条念完再念下一条；没有时这一行就藏起来，不占地方。想让某个会话不念，点它那一行里的铃铛静音。</span></span>
           </div>
         </div>
       </div>
@@ -458,6 +430,10 @@
         "use strict";
 
         var BASE = "http://127.0.0.1:8090";
+        // 插件界面自己的版本：跟它一起发布的桥版本保持一致，每次发版一起改。
+        // 桥比它新时，说明窗口里还是旧页面（窗口只在打开时读一次文件），
+        // 要在界面上明说、让用户关掉重开，而不是悄悄显示旧样子。
+        var WIDGET_VERSION = "0.2.79";
         var AGENTS = {
           claude:   { name:"Claude Code", color:"#14508C", initial:"C" },
           codebuddy:{ name:"CodeBuddy",   color:"#0E7C86", initial:"B" },
@@ -473,14 +449,13 @@
           aborted: { label:"已中断",   cls:"stopped",  group:"problem" },
           "":      { label:"—",        cls:"stopped",  group:"active"  }
         };
-        // 语音会话的四步进度条：按 phase 定位
-        var VOICE_STEPS = ["收到语音指令","转成文字","执行任务","播报回复"];
-        var VOICE_STEP_NOW = { thinking:1, tool:2, ask:2, done:3, error:2, aborted:3, "":0 };
 
         var sessions = [];        // /sessions 的结果
         var mutedSet = {};        // /muted 的结果
         var voice = null;         // /status：音箱在用的语音会话
-        var pendingCount = 0;     // /health 的 pending
+        var dialogRounds = [];    // /memory 的结果：最近语音对话轮次
+        var pendingCount = 0;     // /health 的 pending：桥里待播报的条数
+        var memoryMissing = false; // /memory 404：桥太旧，没有对话记录接口
         var bridgeOn = false;
         var filter = "all";
         var collapsed = {};
@@ -564,106 +539,51 @@
         var bellSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>';
         var bellOffSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.7 3.5A6 6 0 0 1 18 8c0 4.4 1.2 6.4 2 7.4M6.3 6.3C6.1 6.8 6 7.4 6 8c0 7-3 8-3 8h13"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/><path d="m3 3 18 18"/></svg>';
 
-        /* ---------- 当前会话卡：永远显示最新有动静的会话（实时），不再只盯语音会话 ---------- */
-        function renderCurrent(){
-          var card = document.getElementById("currentCard");
-          // 实时挑一个会话：正在跑的优先（最新更新的），其次等你回复的，
-          // 都没有才回落到语音会话。顶部卡片从此跟下面列表一样实时。
-          var live = null;
-          var pool = (sessions || []).slice().sort(function(a, b){ return (b.updated || 0) - (a.updated || 0); });
-          var i, s;
-          for (i = 0; i < pool.length; i++){
-            if (pool[i].phase === "thinking" || pool[i].phase === "tool"){ live = pool[i]; break; }
-          }
-          if (!live){
-            for (i = 0; i < pool.length; i++){
-              if (pool[i].phase === "ask"){ live = pool[i]; break; }
-            }
-          }
-          var voiceS = voice && voice.session_id ? byId(voice.session_id) : null;
-          s = live || voiceS;
-          var isVoiceSession = !!(voiceS && s && s.session_id === voiceS.session_id);
-          var badge = card.querySelector(".speaker-badge");
-          if (!s){
-            var labelEl0 = card.querySelector(".cur-label");
-            if (labelEl0) labelEl0.textContent = "还没有语音对话";
-            document.getElementById("curTitle").textContent = "还没有语音对话";
-            document.getElementById("curSub").textContent = bridgeOn
-              ? "喊一声“小爱同学，叫小黑干活”开始说话"
-              : "桥没在运行：双击 Agent-Office.vbs 启动，启动后这里自动恢复";
-            document.getElementById("stepper").innerHTML = "";
-            var stEl = document.getElementById("curStatus");
-            stEl.className = "st stopped";
-            stEl.innerHTML = '<span class="sd"></span><span class="sl">—</span>';
-            document.getElementById("curDoing").textContent = "";
-            document.getElementById("curTool").textContent = "";
-            document.getElementById("curReply").textContent = "";
-            document.getElementById("replyBox").style.display = "none";
-            badge.style.display = "none";
-            card.classList.toggle("stopped", !bridgeOn);
-            renderQueue();
-            return;
-          }
-          // 标签按实时状态走：语音会话在跑/有待播才叫“正在播报”，
-          // 别的会话在跑叫“正在执行”，做完了叫“最新动态”，不再拿旧任务充数。
-          var labelEl = card.querySelector(".cur-label");
-          var sPhase = s.phase || "";
-          var broadcasting = isVoiceSession
-            && (voice.phase === "thinking" || voice.phase === "tool"
-                || (typeof pendingCount === "number" && pendingCount > 0));
-          var labelTxt = "最新动态";
-          if (isVoiceSession) labelTxt = broadcasting ? "正在播报" : "语音会话";
-          else if (sPhase === "thinking" || sPhase === "tool") labelTxt = "正在执行";
-          else if (sPhase === "ask") labelTxt = "等你回复";
-          if (labelEl) labelEl.textContent = labelTxt;
-          badge.style.display = broadcasting ? "" : "none";
-          document.getElementById("curTitle").textContent = s.title || "(无标题)";
-          document.getElementById("curTitle").title = s.title || "";
-          document.getElementById("curSub").textContent = s.project || "";
-          var chip = document.getElementById("curAgent");
-          var ag = agentOf(s);
-          chip.querySelector(".adot").style.background = ag.color;
-          chip.querySelector("span:last-child").textContent = ag.name;
-
-          // 语音步进条只对语音会话有意义；别的会话不显示它，免得误导。
-          var now = isVoiceSession ? (VOICE_STEP_NOW[voice.phase || ""] || 0) : -1;
-          var html = "";
-          if (now >= 0){
-            VOICE_STEPS.forEach(function(lab, i){
-              var cls = i < now ? "done" : (i === now ? "now" : "");
-              var inner = i < now
-                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"><path d="M4 12.5 10 18 20 6"/></svg>'
-                : (i + 1);
-              html += '<div class="step '+cls+'"><div class="sdot">'+inner+'</div><div class="slab">'+esc(lab)+'</div></div>';
-            });
-          }
-          document.getElementById("stepper").innerHTML = html;
-
-          var st = STATUS[sPhase] || STATUS[""];
-          var stEl2 = document.getElementById("curStatus");
-          stEl2.className = "st " + st.cls;
-          stEl2.innerHTML = '<span class="sd"></span><span class="sl">'+st.label+'</span>';
-          var doingStep = isVoiceSession ? voice.step : s.step;
-          document.getElementById("curDoing").textContent = bridgeOn
-            ? (doingStep ? "正在：" + doingStep : (s.title || ""))
-            : "桥已停止，音箱暂时连不上这个会话";
-          document.getElementById("curTool").textContent = "";
-          var reply = isVoiceSession ? (voice.reply || voice.pending_ask || "") : (s.reply || "");
-          document.getElementById("curReply").textContent = reply;
-          document.getElementById("replyBox").style.display = reply ? "" : "none";
-          card.classList.toggle("stopped", !bridgeOn);
-          renderQueue();
+        /* ---------- Personal Agent 对话框：记忆里的语音对话轮次 ---------- */
+        // 一轮 = 用户说一句 → 小黑回一句，带时间、派给哪个 harness、什么状态。
+        // 数据来自桥的 /memory（data/memory.json 最近 10 轮）；旧版桥没有
+        // 这个接口时当作没有对话记录，不拖垮刷新。播报队列不在这里显示：
+        // 本地 agent 的播报都在 harness 上下文里，插件不再重复显示。
+        function dialogTag(r){
+          var a = r.action || "reply";
+          if (a === "dispatch") return '<span class="dlg-tag t-dispatch">已派给 ' + esc(r.harness || "Agent") + '</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">已经派给这个助手窗口去干了。活干得怎么样去下面的会话列表里看，做完或有进展时音箱会念给你听。</span></span>';
+          if (a === "ask") return '<span class="dlg-tag t-ask">等你回复</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">小黑在等你回一句话。直接对着音箱说就行，说完这一轮就继续；不回的话，它就一直等着，不会自己猜着往下干。</span></span>';
+          if (a === "error") return '<span class="dlg-tag t-error">出错了</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这一轮出问题了，没干成。回覆里会写原因，对着音箱重新说一遍就能再试一次。</span></span>';
+          if (a === "progress") return '<span class="dlg-tag t-progress">进度</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这是派出去的活的进度，不是新任务。活还在干，干完会有正式回覆。</span></span>';
+          return '<span class="dlg-tag t-reply">已回复</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">小黑直接回了你，没派给任何助手。事情已经答完了，不用再做什么。</span></span>';
         }
-
-        function renderQueue(){
-          var line = document.getElementById("queueLine");
-          if (!bridgeOn){ line.style.display = "none"; return; }
-          line.style.display = "";
-          var mutedCount = 0;
-          sessions.forEach(function(x){ if (mutedSet[x.session_id]) mutedCount++; });
-          document.getElementById("queueText").innerHTML =
-            "播报队列 <b>" + pendingCount + " 条</b>：有进展的会话（做完了、等你回复、出错）会自动排队念出来，一条念完再念下一条。"
-            + (mutedCount ? "已静音 " + mutedCount + " 个，不进队列。" : "");
+        function renderDialog(){
+          var card = document.getElementById("dialogCard");
+          var scroll = document.getElementById("dlgScroll");
+          var list = document.getElementById("dlgList");
+          var empty = document.getElementById("dlgEmpty");
+          var emptyOld = document.getElementById("dlgEmptyOld");
+          var meta = document.getElementById("dlgMeta");
+          // 用户翻上去看旧对话时别把滚动条抢回来；贴在底部的才跟最新一轮走。
+          var atBottom = (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight) < 40;
+          var html = "";
+          dialogRounds.forEach(function(r){
+            var rep = (r.reply || "").trim();
+            html += '<div class="dlg-turn">'
+              + '<div class="dlg-user"><span>' + esc(r.user || "") + '</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">这是你对着音箱说的原话，音箱听完转成的文字。如果这里的字跟你说的对不上，就是当时没听清，重新说一遍就行。</span></span></div>'
+              + '<div class="dlg-pa"><div class="dlg-bubble">' + esc(rep || "（没有回覆）") + '</div><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这是小黑回你的话，音箱念出来的就是这句。如果这句后面挂着“已派给”，意思是活已经交到助手窗口去干了，进度去下面看。</span></span></div>'
+              + '<div class="dlg-meta-line"><span>' + esc(ago(r.ts)) + '</span>' + dialogTag(r) + '</div>'
+              + '</div>';
+          });
+          // 正在进行的语音轮次：在最下面挂一个“正在想…”的提示。
+          if (voice && (voice.phase === "thinking" || voice.phase === "tool")){
+            html += '<div class="dlg-typing"><i></i><i></i><i></i><span>小黑正在想…</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">小黑正在想，或者活正在派给助手，稍等一下，回覆会出现在这里。不用重复喊，喊多了会多记一轮；如果一直停在这里，可能是桥或网络卡住了，等一会儿还不行就看一眼桥的状态。</span></span></div>';
+          }
+          list.innerHTML = html;
+          // 空态分两种，别混在一起：桥太旧（没有 /memory）时明说要更新桥，
+          // 只是还没说过话时才是普通的“喊一声开始”。
+          empty.style.display = dialogRounds.length ? "none" : (memoryMissing ? "none" : "");
+          emptyOld.style.display = (!dialogRounds.length && memoryMissing) ? "" : "none";
+          meta.textContent = dialogRounds.length
+            ? dialogRounds.length + " 轮 · " + ago(dialogRounds[dialogRounds.length - 1].ts)
+            : "";
+          card.classList.toggle("stopped", !bridgeOn);
+          if (atBottom) scroll.scrollTop = scroll.scrollHeight;
         }
 
         /* ---------- 状态计数 ---------- */
@@ -717,6 +637,7 @@
               +   '<span class="gname">'+esc(ag.name)+'</span>'
               +   '<span class="gcount">'+list.length+'</span>'
               +   '<span class="gstat">'+statTxt.join(" · ")+'</span>'
+              +   '<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下这一行，可以收起或展开这个助手名下的会话。名字是助手窗口的名字，数字是它名下有几个会话，后面那句是它现在忙不忙：没在忙就是都没有进行中的活。</span></span>'
               +   '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 9 7 7 7-7"/></svg></span>'
               + '</button>'
               + '<div class="rows">';
@@ -727,29 +648,30 @@
               var isTarget = !!s.is_target;
               html += '<div class="row'+(isVoice ? " is-speaker" : "")+(isMuted ? " muted" : "")+(hide ? " hidden-by-filter" : "")+'" data-row="'+esc(s.session_id)+'">'
                 + statusChip(s.phase || "")
+                + '<span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-l">这个会话现在的状态，每 2 秒刷新一次。思考中就是助手正在想；执行中就是正在干活；等你回复就是在等你说一句话；做完了就是活干完了；出错是中间出了问题；已中断是被停掉了。状态变了，上面四个数字也会跟着变。</span></span>'
                 + '<div class="row-main">'
                 +   '<div class="row-title"><span class="tt">'+esc(s.title || "(无标题)")+'</span>'
-                +     (isVoice ? '<span class="spk">'+speakerSvg+'音箱在用</span>' : "")
-                +     (isTarget ? '<span class="tgt">'+targetSvg+'语音目标</span>' : "")
+                +     (isVoice ? '<span class="spk">'+speakerSvg+'音箱在用</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip">这个会话就是音箱现在正在用的那一个。你对着音箱说的话，会续到这个窗口里来；换一个窗口说话，徽标会跟着换过去。</span></span>' : "")
+                +     (isTarget ? '<span class="tgt">'+targetSvg+'语音目标</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip">这个窗口是你设好的语音目标。以后对音箱下任务，默认续到这个窗口；点它旁边的圆圈靶子可以取消或换一个。</span></span>' : "")
                 +     (isMuted ? '<span class="muted-tag">已静音</span>' : "")
                 +   '</div>'
                 +   '<div class="row-sub">'+esc(s.project || "")
                 +     (s.step ? ' · <span class="tool">'+esc(s.step)+'</span>' : "")
                 +   '</div>'
                 + '</div>'
-                + '<span class="row-time">'+esc(ago(s.updated))+'</span>'
+                + '<span class="row-time">'+esc(ago(s.updated))+'</span><span class="help"><span class="q" tabindex="0">?</span><span class="tip tip-r">这个会话最后一次有动静是多久以前。“刚刚”就是才动过；数字越大，说明这个会话越久没动静了。</span></span>'
                 + (s.can_target
-                  ? '<button type="button" class="target-btn'+(isTarget ? " is-target" : "")+'" data-target="'+esc(s.session_id)+'" title="'
+                  ? '<span class="help help-btn"><button type="button" class="target-btn'+(isTarget ? " is-target" : "")+'" data-target="'+esc(s.session_id)+'" title="'
                   +   (isTarget ? "当前语音目标：音箱下任务会续接这个窗口。点一下取消目标" : "设为语音目标：以后音箱下任务续接这个窗口")
                   +   '" aria-label="'+(isTarget ? "取消语音目标：" : "设为语音目标：")+esc(s.title || "")+'">'
                   +   targetSvg
-                  + '</button>'
+                  + '</button><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下，把这个窗口设为语音目标：以后对音箱下任务，默认续到这个窗口里，不用每次都指定。已经是目标时再点一下就是取消，音箱会用原来的固定会话。目标记在桥上（这台电脑），换电脑要重新设。</span></span>'
                   : "")
-                + '<button type="button" class="mute-btn'+(isMuted ? " is-muted" : "")+'" data-mute="'+esc(s.session_id)+'" title="'
+                + '<span class="help help-btn"><button type="button" class="mute-btn'+(isMuted ? " is-muted" : "")+'" data-mute="'+esc(s.session_id)+'" title="'
                 +   (isMuted ? "已静音：这个会话的进展不会念出来。点一下恢复播报" : "会播报：有需要你知道的进展就念出来。点一下静音")
                 +   '" aria-label="'+(isMuted ? "恢复播报：" : "静音：")+esc(s.title || "")+'">'
                 +   (isMuted ? bellOffSvg : bellSvg)
-                + '</button>'
+                + '</button><span class="q" tabindex="0">?</span><span class="tip tip-r">点一下，静音这个会话：它的进展不再由音箱念出来，但助手手里的活照常干；再点一下恢复播报。只管这一个会话，想全部静音点上面那行的“全部静音”。</span></span>'
                 + '</div>';
             });
             html += '</div></section>';
@@ -759,10 +681,52 @@
           listScroll.scrollTop = keepScroll;
         }
 
-        function renderAll(){ renderCurrent(); renderStats(); renderGroups(); }
+        /* ---------- 播报队列：只在会话列表底部出现一行小字 ---------- */
+        // 队列在对话框里不显示；按用户决定，有内容时收到会话列表底部一行
+        // 小字，0 条时整行藏起来，不留残行。条数来自 /health 的 pending
+        //（桥里待播报的条数），播报 TTS 本身不动，只动显示位置。
+        function renderQueue(){
+          var line = document.getElementById("queueLine");
+          if (pendingCount > 0){
+            document.getElementById("queueText").innerHTML =
+              "播报队列 <b>" + pendingCount + " 条</b>：有进展的会话（做完了、等你回复、出错）会自动排队念出来，一条念完再念下一条。";
+            line.style.display = "";
+          } else {
+            line.style.display = "none";
+          }
+        }
+
+        /* ---------- 界面版本：桥比窗口里的页面新时，明说旧版、让用户重开 ---------- */
+        function verNewer(a, b){
+          // a 是否比 b 新（"0.2.80" > "0.2.79"）；解析失败时当作不新。
+          function parts(v){
+            return String(v || "").split(".").map(function(x){
+              var n = parseInt(x, 10); return isNaN(n) ? 0 : n;
+            });
+          }
+          var pa = parts(a), pb = parts(b);
+          for (var i = 0; i < Math.max(pa.length, pb.length); i++){
+            var x = pa[i] || 0, y = pb[i] || 0;
+            if (x !== y) return x > y;
+          }
+          return false;
+        }
+        function checkStale(bridgeVer){
+          var note = document.getElementById("staleNote");
+          var stale = !!(bridgeVer && verNewer(bridgeVer, WIDGET_VERSION));
+          note.style.display = stale ? "" : "none";
+          if (stale){
+            document.getElementById("staleVer").textContent =
+              "桥 v" + bridgeVer + "，插件界面还是 v" + WIDGET_VERSION;
+          }
+        }
+
+        function renderAll(){ renderDialog(); renderStats(); renderGroups(); renderQueue(); }
 
         /* ---------- 交互 ---------- */
         groupsEl.addEventListener("click", function(e){
+          // 点的是 ? 帮助图标：只看讲解，不触发折叠/设目标/静音。
+          if (e.target.closest(".q")) return;
           var tgtBtn = e.target.closest("[data-target]");
           if (tgtBtn){
             var sid = tgtBtn.getAttribute("data-target");
@@ -837,6 +801,7 @@
         });
 
         document.getElementById("stats").addEventListener("click", function(e){
+          if (e.target.closest(".q")) return;  // 点的是 ?，不切换筛选
           var tile = e.target.closest("[data-filter]");
           if (!tile) return;
           var f = tile.getAttribute("data-filter");
@@ -844,17 +809,11 @@
           renderStats();
           renderGroups();
         });
-        document.getElementById("resetFilter").addEventListener("click", function(){
+        document.getElementById("resetFilter").addEventListener("click", function(e){
+          if (e.target.closest(".q")) return;  // 点的是 ?，不取消筛选
           filter = "all";
           renderStats();
           renderGroups();
-        });
-
-        var replyBox = document.getElementById("replyBox");
-        var replyToggle = document.getElementById("replyToggle");
-        replyToggle.addEventListener("click", function(){
-          var open = replyBox.classList.toggle("open");
-          replyToggle.textContent = open ? "收起" : "展开";
         });
 
         /* ---------- 桥状态 ---------- */
@@ -877,7 +836,10 @@
           if (!on){
             sessions = [];
             voice = null;
+            dialogRounds = [];
             pendingCount = 0;
+            memoryMissing = false;
+            document.getElementById("staleNote").style.display = "none";
             renderAll();
           }
         }
@@ -896,7 +858,8 @@
           }
           return Promise.reject(new Error("no js_api"));
         }
-        startBtn.addEventListener("click", function(){
+        startBtn.addEventListener("click", function(e){
+          if (e.target.closest(".q")) return;  // 点的是 ?，不启动桥
           callJsApi("start_bridge").then(function(ok){
             if (ok === false){
               toast("启动失败：找不到 Python 环境，请双击 Agent-Office.vbs 重新安装");
@@ -908,7 +871,8 @@
             toast("只能在桌面插件里启动桥");
           });
         });
-        stopBtn.addEventListener("click", function(){
+        stopBtn.addEventListener("click", function(e){
+          if (e.target.closest(".q")) return;  // 点的是 ?，不停止桥
           callJsApi("stop_bridge").then(function(ok){
             if (ok === false){
               toast("停止失败：请先关掉这个窗口再试，还不行就重启电脑");
@@ -928,63 +892,9 @@
           } else { done(); }
         });
 
-        /* ---------- 云端语音识别模型：检测 + 下拉选择 ---------- */
-        var asrSel = document.getElementById("asrModelSel");
-        var detectBtn = document.getElementById("detectModelsBtn");
-        detectBtn.addEventListener("click", function(){
-          detectBtn.disabled = true;
-          asrSel.innerHTML = '<option value="">正在拉取模型列表…</option>';
-          // 桥最多等服务商 15 秒，这里给 20 秒超时，免得界面一直卡在“正在拉取”。
-          get("/cloud_models", 20000).then(function(r){
-            detectBtn.disabled = false;
-            // 下拉只列“能听语音”的模型（audio_models）；桥没挑出来时才
-            // 列全部模型让用户自己试，别让用户选个听不了的还不知道。
-            var audio = asArray(r.audio_models);
-            var list = audio.length ? audio : asArray(r.models);
-            if (!list.length){
-              asrSel.innerHTML = '<option value="">拉取失败</option>';
-              toast(r.error || "拉取失败：请先在 Web88 里把云端 Key 和云端地址填好，再点检测");
-              return;
-            }
-            var html = "";
-            list.forEach(function(m){
-              html += '<option value="'+esc(m)+'">'+esc(m)+'</option>';
-            });
-            asrSel.innerHTML = html;
-            asrSel.disabled = false;
-            // 缺省：已保存的优先，其次桥的缺省模型（在列表里才用），否则第一个。
-            var pick = "";
-            if (r.saved && list.indexOf(r.saved) >= 0) pick = r.saved;
-            else if (r.default && list.indexOf(r.default) >= 0) pick = r.default;
-            else pick = list[0];
-            asrSel.value = pick;
-            if (r.ok === false){
-              toast((r.error || "服务商列表里没有已知能听语音的模型") + "；已把全部模型列出来，选一个试试，说话没反应就换一个");
-            } else if (audio.length){
-              toast("已拉取 " + audio.length + " 个能听语音的模型，当前用 " + pick);
-            } else {
-              toast("已拉取 " + list.length + " 个模型，当前用 " + pick + "（没分出哪些能听，说话没反应就换一个）");
-            }
-          }).catch(function(err){
-            detectBtn.disabled = false;
-            asrSel.innerHTML = '<option value="">拉取失败</option>';
-            if (err && err.name === "AbortError") toast("检测超时：服务商半天没回，请检查 Web88 里填的云端地址，再点一次检测");
-            else toast("拉取失败：桥没在运行，请先双击 Agent-Office.vbs 启动桥，再点检测");
-          });
-        });
-        asrSel.addEventListener("change", function(){
-          var m = asrSel.value;
-          if (!m) return;
-          post("/cloud_model", { asr_model: m }).then(function(r){
-            if (r && r.ok === false){
-              toast(r.error || "保存失败，请重新选一次");
-              return;
-            }
-            toast("已保存云端语音识别模型：" + m + "，下次说话就用它");
-          }).catch(function(err){
-            toast(err && err.serverError ? err.message : "保存失败：连不上桥，请检查桥在不在运行");
-          });
-        });
+        /* 0.2.77：云端识别模型下拉已去掉（见上面 HTML 注释）。云端识别
+           固定 qwen3.8-omni-flash，大模型在音箱 Web88 里选；这里不再调
+           /cloud_models、也不再往 /cloud_model 存 asr_model。 */
 
         /* ---------- 每 2 秒刷新 ---------- */
         // downStreak：连续断了几轮。只断一轮先不清空列表（可能是网络抖一下），
@@ -998,21 +908,47 @@
           // 别让这一个接口拖垮整轮刷新。
           return get("/muted").catch(function(){ return { muted: [] }; });
         }
+        function getStatus(){
+          // /status 抖一下（桥卡住、回得慢）时别拖垮整轮刷新：这一轮先当作
+          // 没有进行中的语音轮次，下一轮再取。桥是不是活着只看 /health。
+          return get("/status").catch(function(){ return null; });
+        }
+        function getSessions(){
+          // 跟 /status 同理：坏数据/取不到时先当作空列表，别让一行坏数据
+          // 或一次抖动顶掉对话框和队列行的渲染。
+          return get("/sessions").catch(function(){ return { sessions: [] }; });
+        }
+        function getMemory(){
+          // 旧版桥（0.2.79 之前）没有 /memory：404 时记下来，让对话框
+          // 明说“桥太旧、请更新”，而不是悄悄当成“还没说过话”。
+          // 其他失败（网络抖）时当作空记录，不拖垮整轮刷新。
+          return get("/memory").catch(function(err){
+            if (err && err.status === 404) return { rounds: [], _missing: true };
+            return { rounds: [] };
+          });
+        }
         function tick(){
           if (ticking) return;  // 上一轮还没回（桥卡住时），不等它，先跳过
           ticking = true;
-          Promise.all([get("/health"), get("/status"), get("/sessions"), getMuted()])
+          Promise.all([get("/health"), getStatus(), getSessions(), getMuted(), getMemory()])
             .then(function(res){
               ticking = false;
               var h = (res[0] && typeof res[0] === "object") ? res[0] : {};
               var s = res[1];
               var ss = (res[2] && typeof res[2] === "object") ? res[2] : {};
               var m = (res[3] && typeof res[3] === "object") ? res[3] : {};
+              var mm = (res[4] && typeof res[4] === "object") ? res[4] : {};
               downStreak = 0;
               startPending = false;
               setBridge(true, h.version, h.lan_ip);
-              voice = (s && typeof s === "object") ? s : null;
+              checkStale(h.version);
               pendingCount = (typeof h.pending === "number") ? h.pending : 0;
+              memoryMissing = !!mm._missing;
+              voice = (s && typeof s === "object") ? s : null;
+              // 坏数据（缺 user 文本）直接丢掉；桥里本来就只留最近 10 轮。
+              dialogRounds = asArray(mm.rounds).filter(function(x){
+                return x && typeof x === "object" && (x.user || x.reply);
+              }).slice(-10);
               // 坏数据（null、缺 session_id）直接丢掉，别让一行坏数据
               // 顶掉整个列表的渲染。
               sessions = asArray(ss.sessions).filter(function(x){

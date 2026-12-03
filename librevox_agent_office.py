@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
 """LibreVox Agent Office — 语音桥接（局域网版）.版本号只写 VERSION 一处.
 
-链路（全在同一局域网，没有中央服务器、没有云端 ASR/TTS）：
+链路（全在同一局域网，没有中央服务器；ASR 只走本地 qwen3；
+意图走云端大模型）：
   音箱（DB-C 脚本 librevox-agent-office.sh，唤醒词/通道词触发）
-    │ 录一段话（arecord，micboost）
+    │ 录一段话（tap，processed-mic-read）
     │ POST /voice
     ▼
   电脑（Mac/Windows，librevox_agent_office.py，端口 8090）
-    │ ASR：本地为主、云端为辅（0.2.68，chong 2026-12-01 定，翻转了
-    │ 同日 10:45 的“云端优先、本地兜底”）：先走本地 X-ASR Q4_K
-    │ （CrispASR CLI，93MB，纯 CPU，Windows/Linux 6 句全对），
-    │ 本地成功就用本地结果、不调云端；本地失败或不可用（模型/
-    │ 程序缺失、超时、空结果）才走云端通用大模型（用户自填 key；
-    │ qwen3.8-omni-flash，逐字转写，temperature 0，思考强度=关）。
+    │ ASR：只走本地 qwen3-0.6B（0.2.78 换代，CrispASR CLI，631MB，
+    │ 纯 CPU；热词 --context 短表，真人录音 16/17，X-ASR 只有
+    │ 11.5–13.5/17）。固定链路、不加兜底：qwen3 失败（模型/程序
+    │ 缺失、超时、空结果）就明确报错，不换别的 ASR 来糊弄；X-ASR
+    │ 是已淘汰的方案（0.2.78 起彻底不用、删干净，不留作兜底）；
+    │ 云端 ASR 备用也拿掉，云端模型只做意图判断、不做转写
+    │ （0.2.68 曾“本地为主、云端为辅”，2026-12-03 改定）。
     │ 云端服务商 181 个模型里只有 2 个能听语音，大部分客户的 key
     │ 里没有能听的模型，纯云端会让大部分客户用不了语音，所以本
-    │ 地是交付必须项。每次回落云端都记一行原因，不静默回落。
-    │ 本地 Zipformer 已删（0.2.57：连简单任务都听劈）。云端和本
-    │ 地都失败时 /voice 直接报错（去 Web88 配 key / 检查本地模型）。
+    │ 地是交付必须项。本地 Zipformer 已删（0.2.57：连简单任务都
+    │ 听劈）。本地识别失败时 /voice 直接报错（检查本地模型）。
     │ agent：harness 适配器（默认 Claude Code CLI；可选 CodeBuddy / Qwen / Kimi）
+    │ personal agent（0.2.75）：小黑是私人语音助理，简洁直接、不说书呆子话；
+    │       桥在 data/memory.json 里存最近对话与任务上下文，每轮带进大模型
+    │       prompt；大模型每轮决定派给 harness 还是直接回一句话（不派的直接回）。
+    │       0.2.76：追问直到明确（最多连问 2 次，问清楚先确认再派发）、
+    │       汇报完留会话（phase=followup，问“还有什么要做的吗？”、不用重新唤醒）。
     │ 状态：读各 harness 自己的会话文件（~/.claude、~/.qwen 等），
     │       按 magpie-agent-office（MIT）的 readers.mjs 规则推 phase
     │ 回包：纯文字（音箱用官方 TTS mibrain 自己念，桥不再合成语音）
@@ -75,7 +81,7 @@ Harness（薄适配器，每种一个；桥不写死模型、不查 key、不替
   的那一轮，播报不再重复报一次（_voice_spoken 去重）。
 
 接口：
-  POST /voice        收 WAV，返回纯文字回答（body），状态放 header：
+  POST /voice        收裸 PCM（S16_LE 16kHz 单声道；也兼容 WAV），返回纯文字回答（body），状态放 header：
                      X-Agent-Phase / X-Session-Id / X-Agent-Step / X-Cost-Usd
                      / X-Agent-Harness。表单可带 harness（用哪个 agent）与
                      session_id（续接哪句会话，pin 住不串到别的窗口）。
@@ -169,6 +175,18 @@ DATA_DIR = BASE / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SESSION_FILE = DATA_DIR / "session.json"
 LOG_FILE = DATA_DIR / "agent-office.log"
+
+
+# 0.2.79：Windows 上起 console 子进程不弹黑终端窗口。
+# 桥跑在 pythonw（无控制台）；从它起一个 console 程序（crispasr、
+# taskkill、tasklist、zstd、cursor --version……）时，不加
+# CREATE_NO_WINDOW，Windows 会给子进程新建一个控制台窗口——每轮
+# 语音闪一个黑窗口，没目标窗口时 ask 续轮还反覆闪。所有
+# subprocess.run/Popen 起 console 程序的地方一律带上它（POSIX 上
+# 是空 dict，不传 creationflags）。_run_cli 与 llama-server 起 Popen
+# 时本来就有 CREATE_NO_WINDOW，不用改。
+_NO_WINDOW = ({"creationflags": subprocess.CREATE_NO_WINDOW}
+              if os.name == "nt" else {})
 
 
 def _version():
@@ -674,6 +692,100 @@ def _save_voice_session(harness, sid):
 
 _load_session()
 
+# ---- Personal agent 记忆（0.2.75，0.2.76 加连问计数/跟进） ----
+# 小黑不再是“说一句、派一个任务”的固定流程：桥在本地 data/memory.json
+# 里存最近的对话轮次与任务上下文，每轮把相关历史带进大模型 prompt，
+# 让“刚才那个任务怎么样了？”这类跟进能自然接上。只记任务和对话
+# （用户说的话、桥的回覆、派给了哪个 harness、哪个会话、什么状态），
+# 不记 key、不记 token、不记任何配置；文件在用户自己电脑上，不出局域网。
+# 主动提醒先不做（以后再加），记忆只做“记得上文”。
+MEMORY_FILE = DATA_DIR / "memory.json"
+_MEMORY_LOCK = threading.Lock()
+_MEMORY_MAX_ROUNDS = 10  # 只留最近 10 轮，文件很小、prompt 不撑爆
+_MEMORY_TEXT_CAP = 200  # 每句最多存 200 字，超了截断
+_memory = {"rounds": []}
+
+
+def _load_memory():
+    try:
+        data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("rounds"), list):
+            with _MEMORY_LOCK:
+                _memory["rounds"] = [
+                    r for r in data["rounds"][-_MEMORY_MAX_ROUNDS:]
+                    if isinstance(r, dict) and r.get("user")]
+    except Exception:
+        pass
+
+
+def _save_memory():
+    """把记忆写到磁盘（原子写：先写 tmp 再 replace，桥中途崩了也不留半截文件）。
+    失败只记一行，不让语音断掉。"""
+    try:
+        with _MEMORY_LOCK:
+            payload = {"rounds": list(_memory.get("rounds") or [])}
+        tmp = MEMORY_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False),
+                       encoding="utf-8")
+        tmp.replace(MEMORY_FILE)
+        return True
+    except Exception as e:
+        log.warning(f"[agent-office] save memory failed: {e}")
+        return False
+
+
+def _memory_add(user, action, reply, harness=None, session_id=None,
+                phase=None):
+    """记一轮对话：用户说了什么、桥做了什么（dispatch/reply/progress/
+    ask/error）、回覆了什么、派给了哪个 harness 的哪个会话、什么状态。
+    只在 voice() 里调（已串行加锁），再加自己的锁防别的线程撞上。
+    user/reply 各截到 200 字；只留最近 10 轮。绝不抛异常。"""
+    try:
+        u = (user or "").strip()
+        if not u:
+            return
+        r = (reply or "").strip()
+        item = {"ts": int(time.time()),
+                "user": u[:_MEMORY_TEXT_CAP],
+                "action": (action or "").strip() or "reply",
+                "harness": (harness or "").strip() or "",
+                "session_id": (session_id or "").strip() or "",
+                "reply": r[:_MEMORY_TEXT_CAP],
+                "phase": (phase or "").strip() or ""}
+        with _MEMORY_LOCK:
+            rounds = _memory.get("rounds") or []
+            rounds.append(item)
+            _memory["rounds"] = rounds[-_MEMORY_MAX_ROUNDS:]
+        _save_memory()
+    except Exception:
+        pass
+
+
+def _memory_history_text(max_rounds=6):
+    """最近几轮对话拼成 prompt 用的文本（时间从早到晚）。
+    派发过的轮次带 harness 名（回覆里已有“Claude Code：”前缀），
+    这样大模型看得出上一轮是派了活、还是直接回的话。没有记忆回空串。"""
+    try:
+        with _MEMORY_LOCK:
+            rounds = list(_memory.get("rounds") or [])[-max_rounds:]
+    except Exception:
+        rounds = []
+    if not rounds:
+        return ""
+    lines = []
+    for r in rounds:
+        u = (r.get("user") or "").strip()
+        rep = (r.get("reply") or "").strip()
+        if not u:
+            continue
+        lines.append(f"用户：{u}")
+        if rep:
+            lines.append(f"小黑：{rep}")
+    return "\n".join(lines)
+
+
+_load_memory()
+
 # ---- 静音表（哪些会话不播报进度，持久化到 muted.json） ----
 MUTED_FILE = DATA_DIR / "muted.json"
 _muted_lock = threading.Lock()
@@ -765,8 +877,11 @@ _load_pending()
 # 连简单任务都听劈（“进度”→“进动”、“任务”→“的路”），0.2.57 已删；
 # 0.2.68 起本地改用 X-ASR Q4_K GGUF（93MB，Apache-2.0）+ CrispASR CLI，
 # Linux/Windows 真机 6 句全对、真录音“所有任务”与云端一字不差，
-# 本地为主、云端为辅（见 _local_asr）。models/zipformer-ctc-small-zh/
+# 当时是本地为主、云端为辅（见 _local_asr）。models/zipformer-ctc-small-zh/
 # 与 sherpa-onnx 依赖已一并删掉。
+# 0.2.78 起本地改用 qwen3-0.6B（见 _local_asr）：X-ASR 专名认不出
+# （“Claude Code”→“靠在空”、“云端”→“名单”），qwen3 + --context
+# 短热词表真人录音 16/17；X-ASR 已淘汰，彻底不用、不留作兜底。
 
 
 # ================= 状态机：读 Claude Code 会话文件 =================
@@ -907,15 +1022,35 @@ def _tail_lines(path, max_bytes=262144, max_lines=400):
         return []
 
 
+def _claude_ts(text):
+    """Claude 会话 .jsonl 行的 timestamp（ISO 8601，如 2026-11-30T11:15:19.123Z）
+    → epoch 秒。解析失败回 0（调用方回落到文件 mtime）。"""
+    if not text or not isinstance(text, str):
+        return 0
+    try:
+        s = text.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return int(datetime.fromisoformat(s).timestamp())
+    except Exception:
+        return 0
+
+
 def read_claude_session(session_id, path=None):
     """读一个 Claude 会话的状态。返回 dict：
-    phase / step / step_name / pending_ask / reply / error / updated。"""
+    phase / step / step_name / pending_ask / reply / error / updated。
+    0.2.77：多回 state_updated（最后一条决定状态的消息的时间戳）。
+    以前 updated 只用文件 mtime，cost-state 等写入会把 mtime 刷得很新，
+    3 天前的 error 也会被当成“60 分钟内出问题”报出来（2026-11-30 的
+    magpie 旧错就是这么报出来的）。state_updated 让进度小结按错误
+    真正发生的时间算，不再按文件最后写入时间算。"""
     out = {"phase": "", "step": "", "step_name": "", "pending_ask": "",
            "reply": "", "error": ""}
     path = path or _find_session_file(session_id)
     if path is None:
         return out
     pending = {}  # tool_use id -> {"name":, "line":}
+    last_ts = 0  # 最后一条决定状态的消息的时间戳（epoch 秒）
     for line in _tail_lines(path):
         line = line.strip()
         if not line.startswith("{"):
@@ -927,6 +1062,9 @@ def read_claude_session(session_id, path=None):
         m = d.get("message")
         if not isinstance(m, dict):
             continue
+        _ts = _claude_ts(d.get("timestamp"))
+        if _ts:
+            last_ts = _ts
         dtype = d.get("type")
         # --- 用户消息 ---
         if dtype == "user" and m.get("role") == "user":
@@ -995,6 +1133,8 @@ def read_claude_session(session_id, path=None):
     if out["phase"] == "ask" and not out["pending_ask"]:
         # 问问题但没取到问题文本时，用最后的回复顶上
         out["pending_ask"] = out["reply"]
+    if last_ts:
+        out["state_updated"] = last_ts
     return out
 
 
@@ -1930,7 +2070,7 @@ def _read_dsh_text(path):
         return ""
     try:
         proc = subprocess.run(["zstd", "-dc", str(path)],
-                              capture_output=True, timeout=30)
+                              capture_output=True, timeout=30, **_NO_WINDOW)
         if proc.returncode == 0:
             return proc.stdout.decode("utf-8", errors="replace")
     except Exception:
@@ -3347,6 +3487,14 @@ def list_all_sessions(hours=48, limit=20):
         # 项目名：reader 从会话文件里读到的 cwd 更准（codex/copilot/dsh 等
         # 的迭代路径里没有项目目录），有就用 reader 的，没有用目录名。
         proj = state.get("project") or proj
+        # 0.2.77：updated 优先用 reader 给的 state_updated（最后一条决定
+        # 状态的消息的时间），没有才用文件 mtime。文件 mtime 会被 cost-state
+        # 等写入刷得很新，旧 error 会被误报成最近出问题。
+        _upd = state.get("state_updated") or 0
+        try:
+            _upd = int(_upd)
+        except Exception:
+            _upd = 0
         out.append({"session_id": sid,
                     "agent": name,
                     "project": proj,
@@ -3354,7 +3502,7 @@ def list_all_sessions(hours=48, limit=20):
                     "phase": phase,
                     "step": state.get("step", ""),
                     "reply": (state.get("reply") or "")[:200],
-                    "updated": int(mtime),
+                    "updated": _upd or int(mtime),
                     "is_current": sid == current,
                     "is_target": False,
                     # 能否设为语音目标：只有能接语音下达的 harness 才可以。
@@ -3929,11 +4077,12 @@ def _classify_intent_llm(text):
     return None
 
 
-# ================= 通用云端 ASR / 意图（0.2.43，用户自填 key）=================
+# ================= 通用云端意图（0.2.43，用户自填 key）=================
 # magpie 网关只在用户自己电脑上有，发不出去；改成桥上 data/cloud_asr.json
 # 里用户自己填一个 OpenAI 兼容接口的 key，客户自由选服务商，桥不绑定
-# 任何模型。有 key 就走云端小模型做语音识别和意图，没 key 回落到本地
-# Zipformer + 正则/LLM。云端调用只做识别和一词分类，不启动深度思考。
+# 任何模型。2026-12-03 起云端不再做语音识别（转写只走本地 qwen3，
+# 固定链路；云端 ASR 备用已拿掉，见 _local_asr）：云端只做意图判断
+# 和一词分类，不启动深度思考。没 key 时意图走本地 Qwen3 + 正则。
 # 0.2.45：base_url 必填（和 key 同一家服务商的地址），不填就是没配云端，
 # 绝不静默回落到 OpenAI 默认地址——拿 Gemini 的 key 去调 OpenAI 不可能
 # 通过，默认地址只会误导用户。云端失败时记原因（401/404/超时），不再静默。
@@ -3942,10 +4091,7 @@ def _classify_intent_llm(text):
 # 只做逐字转写（temperature 0，不推理、不解释）。2026-11-30 真机验证：
 # gpt-4o-mini 不接受音频输入（400），qwen3.8-omni-flash 可转写且准确。
 CLOUD_ASR_FILE = DATA_DIR / "cloud_asr.json"
-_CLOUD_ASR_TIMEOUT = 30  # 云端 ASR 超时（秒）
 _CLOUD_ASR_DEFAULT_MODEL = "qwen3.8-omni-flash"
-_CLOUD_ASR_TRANSCRIBE_PROMPT = ("请逐字转写这段音频里说的话，只输出转写文本，"
-                                "不要解释、不要推理、不要加任何额外内容。")
 # 0.2.65：已知能听语音的模型名单（curated list）。
 # 0.2.62/0.2.63 的做法是逐个发 0.1 秒静音去“试”模型能不能听，
 # 结果在 a6api.vip 上翻车：唯一能听的 qwen3.8-omni-flash 试的时候
@@ -3972,28 +4118,46 @@ _CLOUD_KNOWN_AUDIO_MODELS = (
 )
 
 
-# ================= 本地 ASR（0.2.68，主力；云端为辅）=================
-# 模型 X-ASR Q4_K GGUF（93MB，Apache-2.0），CrispASR CLI 跑在纯 CPU 上。
+# ================= 本地 ASR（只走 qwen3，固定链路）=================
+# 0.2.78 换代：模型 qwen3-0.6B Q4_K GGUF（631MB，Apache-2.0），
+# CrispASR CLI 跑在纯 CPU 上。0.2.68–0.2.77 用的 X-ASR Q4_K
+# （93MB）专名认不出（“Claude Code”→“靠在空”、“云端”→“名单”），
+# 且不支持热词（--hotwords/--prompt/--context 三组对照与基线一字
+# 不差，见 HOTWORDS-FINDINGS-2026-12-03.md）。qwen3 支持 --context
+# 热词：短表 7 词（云端、克劳德、Claude Code、豆包、小智、Codex、
+# GPT）真人录音 16/17，X-ASR 只有 11.5–13.5/17；热词表必须精选短表，
+# 全表 65 词反而坏事（错成 CodeBuddy），见 QWEN3-TEST-2026-12-03.md。
 # Python wheel（pip install crispasr）不能用：它的 CrispASR 类只认
 # Whisper 模型，加载本 GGUF 直接报 bad magic；能用的路是 CLI 二进制：
-#   crispasr --backend xasr -m <模型> -f <wav> -l zh
+#   crispasr --backend qwen3 -m <模型> -f <wav> -l zh --context "<热词>"
 # 转写结果只打到 stdout（最后一行非空行就是文本），日志走 stderr。
-# Linux 6 句全对、Windows 6 句全对、单句 0.56–0.99 秒、内存峰值约
-# 176–186MB；真录音“所有任务”与云端一字不差。见 research/
-# x-asr-q4-test-2026-12-01.md、x-asr-q4-windows-test-2026-12-01.md、
-# x-asr-q4-real-rec-test-2026-12-01.md。
-# 路径不写死：缺省是安装目录下的 models/x-asr-zh-en-q4_k.gguf 与
+# 短轮次 2.5–3 秒/轮（约 4 倍实时），60 秒超时内无压力。
+# 长音频风险：一次说超 ~15–30 秒会 failed to allocate kv buffer、
+# 出空结果（但退出码是 0），桥按“输出为空”判失败、明确报错，
+# 这条不能丢。X-ASR 是已淘汰的方案，彻底不用、不留作兜底；
+# 云端 ASR 备用也拿掉，云端模型只做意图判断、不做转写。
+# 路径不写死：缺省是安装目录下的 models/qwen3-asr-0.6b-q4_k.gguf 与
 # bin/crispasr（Windows 上 crispasr.exe）；data/local_asr.json 可覆盖
-# {"model": ..., "binary": ..., "timeout": ...}，相对路径按安装目录算；
-# 环境变量 AGENT_LOCAL_ASR_MODEL / AGENT_LOCAL_ASR_BIN 优先于配置文件
-# （排错时临时指一下，不用改文件）。模型名、key、端点一律不写死。
-# 模型/程序缺失时只记一行原因、走云端，不崩；打包时记得把模型与二
-# 进制拷进 models/ 与 bin/（目前工作区里还没有这两份文件，见
-# research/version-0.2.68-impl-bridge-2026-12-01.md）。
+# {"model": ..., "binary": ..., "timeout": ...}，相对路径按安装目录
+# 算；环境变量 AGENT_LOCAL_ASR_MODEL / AGENT_LOCAL_ASR_BIN 优先于
+# 配置文件（排错时临时指一下，不用改文件）。后端固定 qwen3，
+# 不读配置。模型名、key、端点一律不写死。
+# 热词表：data/asr_hotwords.json（{"hotwords": [...]}），Web88 里
+# “语音热词”一栏可改，音箱随 /voice 表单发来、桥存盘下次就用；
+# 没配就用缺省短表 7 词；表单留空 = 不用热词。模型/程序缺失时只
+# 记一行原因、明确报错，不崩、不换别的 ASR；打包时记得把模型与
+# 二进制拷进 models/ 与 bin/。
 LOCAL_ASR_FILE = DATA_DIR / "local_asr.json"
-_LOCAL_ASR_TIMEOUT = 60  # 本地 ASR 单次调用超时（秒），超时算失败、走云端
-_LOCAL_ASR_MODEL_NAME = "x-asr-zh-en-q4_k.gguf"
+_LOCAL_ASR_TIMEOUT = 60  # 本地 ASR 单次调用超时（秒），超时算失败、明确报错
+_LOCAL_ASR_MODEL_NAME = "qwen3-asr-0.6b-q4_k.gguf"
+_LOCAL_ASR_BACKEND = "qwen3"  # 固定后端，只走 qwen3；X-ASR 已淘汰，不留作兜底
 _LOCAL_ASR_BIN_NAME = "crispasr.exe" if os.name == "nt" else "crispasr"
+_ASR_HOTWORDS_FILE = DATA_DIR / "asr_hotwords.json"
+# 实测有效的缺省短表（2026-12-03，qwen3 + --context，16/17）：
+# 全表 65 词反而坏事，别往缺省里加。用户在 Web88 里自己改。
+_ASR_HOTWORDS_DEFAULT = ["云端", "克劳德", "Claude Code", "豆包",
+                         "小智", "Codex", "GPT"]
+_LAST_FORM_HOTWORDS = None  # 最近一次 /voice 表单发来的热词（内存）
 
 
 def _resolve_local_asr_path(p, default):
@@ -4011,7 +4175,8 @@ def _resolve_local_asr_path(p, default):
 
 def _load_local_asr():
     """读本地 ASR 配置：data/local_asr.json（没有文件就全用缺省，
-    不报错）。返回 {"model": ..., "binary": ..., "timeout": ...}。
+    不报错）。返回 {"model": ..., "binary": ..., "timeout": ...,
+    "backend": ...}，backend 恒为 qwen3（固定链路，不读配置）。
     timeout 写坏了（不是正数）回缺省 60 秒，不让桥起不来。
     绝不在日志里打任何 key（这里本来也没有 key）。"""
     cfg = {}
@@ -4027,8 +4192,13 @@ def _load_local_asr():
     binary = os.environ.get("AGENT_LOCAL_ASR_BIN", "").strip() \
         or (cfg.get("binary") if isinstance(cfg.get("binary"), str) else "") \
         or ""
+    # 后端固定 qwen3（X-ASR 已淘汰）：配置/环境变量里就算写了别的
+    # 后端也一律按 qwen3 走，不静默换后端。
+    backend = _LOCAL_ASR_BACKEND
+    # 显式配了 model（环境变量/配置文件）就用配的。
+    _default_model = _LOCAL_ASR_MODEL_NAME
     model = _resolve_local_asr_path(
-        model, BASE / "models" / _LOCAL_ASR_MODEL_NAME)
+        model, BASE / "models" / _default_model)
     binary = _resolve_local_asr_path(
         binary, BASE / "bin" / _LOCAL_ASR_BIN_NAME)
     try:
@@ -4037,21 +4207,117 @@ def _load_local_asr():
         timeout = _LOCAL_ASR_TIMEOUT
     if timeout <= 0:
         timeout = _LOCAL_ASR_TIMEOUT
-    return {"model": model, "binary": binary, "timeout": timeout}
+    return {"model": model, "binary": binary, "timeout": timeout,
+            "backend": backend}
 
 
-def _local_asr(wav_path, cfg=None):
+def _parse_asr_hotwords(value):
+    """解析热词文本：逗号分隔，也认中文逗号 、和换行。去前后空白、
+    去空项、去重（保序）。返回 list[str]。空值/坏值返回 []。"""
+    if not isinstance(value, str):
+        return []
+    parts = []
+    for chunk in value.replace("，", ",").replace("、", ",") \
+            .replace("\n", ",").split(","):
+        w = chunk.strip()
+        if w and w not in parts:
+            parts.append(w)
+    return parts
+
+
+def _asr_hotwords(form=None):
+    """取本轮要用的热词表（list[str]）。
+    优先级：/voice 表单 asr_hotwords（Web88 里用户改的）>
+    内存里的上一次表单值 > data/asr_hotwords.json >
+    缺省短表 7 词。表单发来了就存盘（变了才写），下次转写就用新的，
+    不用重启桥。表单留空 = 不用热词（空表也存盘，明确覆盖缺省）。
+    表单没发这个字段（旧脚本）就按文件/缺省走。文件读坏了回缺省，
+    不让桥起不来。"""
+    global _LAST_FORM_HOTWORDS
+    if form is not None and "asr_hotwords" in form:
+        words = _parse_asr_hotwords(form.get("asr_hotwords") or "")
+        _LAST_FORM_HOTWORDS = words
+        try:
+            old = None
+            try:
+                raw = json.loads(_ASR_HOTWORDS_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("hotwords"), list):
+                    old = [w for w in raw["hotwords"]
+                           if isinstance(w, str) and w.strip()]
+            except Exception:
+                old = None
+            if old != words:
+                _ASR_HOTWORDS_FILE.write_text(
+                    json.dumps({"hotwords": words}, ensure_ascii=False,
+                               indent=2),
+                    encoding="utf-8")
+        except Exception:
+            pass
+        return list(words)
+    if _LAST_FORM_HOTWORDS is not None:
+        return list(_LAST_FORM_HOTWORDS)
+    try:
+        raw = json.loads(_ASR_HOTWORDS_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("hotwords"), list):
+            words = [w for w in raw["hotwords"]
+                     if isinstance(w, str) and w.strip()]
+            # 文件里明确存了空表 = 用户留空不用热词，别回缺省。
+            return words
+    except Exception:
+        pass
+    return list(_ASR_HOTWORDS_DEFAULT)
+
+
+def _run_crispasr(binary, backend, model, wav_path, timeout, context=None):
+    """调一次 CrispASR CLI。返回 (text_or_None, reason_or_None)。
+    空结果也算失败：长音频 KV 分配失败时退出码是 0、但无文本输出，
+    必须按空判失败、明确报错（见 QWEN3-TEST-2026-12-03.md §5）。
+    context 只在 qwen3 后端加（--context 热词）。"""
+    argv = [binary, "--backend", backend, "-m", model,
+            "-f", str(wav_path), "-l", "zh"]
+    if backend == "qwen3" and context:
+        argv += ["--context", context]
+    try:
+        # 必须显式指定编码：Windows 上 Python 默认编码是 GBK，
+        # CrispASR 输出 UTF-8 中文，text=True 不写 encoding 会用 GBK 解，
+        # 遇到中文就报 UnicodeDecodeError、stdout 变 None，桥误判成
+        # “空结果”（2026-12-01 0.2.68 真机踩坑）。errors="replace"
+        # 兜底：万一有非法字节也只替换、不抛异常。
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace", **_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return None, f"本地识别超时（超过{timeout}秒）"
+    except Exception:
+        return None, "本地识别程序起不来，请重启电脑上的 Agent Office 再试"
+    if proc.returncode != 0:
+        return None, "本地识别失败，请重启电脑上的 Agent Office 再试"
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines()
+             if ln.strip()]
+    text = lines[-1] if lines else ""
+    if not text:
+        return None, "本地识别没有听清"
+    return text, None
+
+
+def _local_asr(wav_path, cfg=None, hotwords=None):
     """本地 ASR：调 CrispASR CLI 转写一段 WAV。
     返回 (text_or_None, reason_or_None)：成功时 reason 是 None；
     失败时 text 是 None，reason 是一句大白话原因（调用方记日志、
-    决定回落云端时用）。失败都算“本地不可用”，不抛异常：
+    明确报错时用）。失败都算“本地不可用”，不抛异常：
     程序/模型缺失、超时、退出码非 0、空结果各是一句原因。
+    缺省后端 qwen3（0.2.78）：热词经 --context 注入（hotwords 为空
+    就不加）。固定链路、不加兜底：qwen3 失败直接回失败原因，
+    调用方明确报错，不换别的 ASR；X-ASR 已淘汰，云端 ASR 备用
+    也拿掉。
     wav_path 必须是 WAV 文件（裸 PCM 请先用 _pcm_to_wav_bytes 包好）。
     每次调用都是一个短命子进程（转完就退出、内存释放），不常驻。"""
     if cfg is None:
         cfg = _load_local_asr()
     binary = cfg.get("binary") or ""
     model = cfg.get("model") or ""
+    # 后端固定 qwen3：配置里写了别的也一律按 qwen3 走。
+    backend = _LOCAL_ASR_BACKEND
     try:
         timeout = int(cfg.get("timeout") or _LOCAL_ASR_TIMEOUT)
     except Exception:
@@ -4065,33 +4331,21 @@ def _local_asr(wav_path, cfg=None):
             binary = found
         else:
             return None, "本地识别程序不见了，请在电脑上重装 Agent Office 再试"
-    if not model or not Path(model).is_file():
-        return None, "本地识别模型不见了，请在电脑上重装 Agent Office 再试"
     if not wav_path or not Path(wav_path).is_file():
         return None, "没收到声音"
-    try:
-        # 必须显式指定编码：Windows 上 Python 默认编码是 GBK，
-        # CrispASR 输出 UTF-8 中文，text=True 不写 encoding 会用 GBK 解，
-        # 遇到中文就报 UnicodeDecodeError、stdout 变 None，桥误判成
-        # “空结果”回落云端（2026-12-01 0.2.68 真机踩坑）。errors="replace"
-        # 兜底：万一有非法字节也只替换、不抛异常。
-        proc = subprocess.run(
-            [binary, "--backend", "xasr", "-m", model,
-             "-f", str(wav_path), "-l", "zh"],
-            capture_output=True, text=True, timeout=timeout,
-            encoding="utf-8", errors="replace")
-    except subprocess.TimeoutExpired:
-        return None, f"本地识别超时（超过{timeout}秒）"
-    except Exception as e:
-        return None, "本地识别程序起不来，请重启电脑上的 Agent Office 再试"
-    if proc.returncode != 0:
-        return None, "本地识别失败，请重启电脑上的 Agent Office 再试"
-    lines = [ln.strip() for ln in (proc.stdout or "").splitlines()
-             if ln.strip()]
-    text = lines[-1] if lines else ""
-    if not text:
-        return None, "本地识别没有听清"
-    return text, None
+    context = None
+    if backend == "qwen3" and hotwords:
+        context = ("Terms that may appear in the audio: "
+                   + ", ".join(hotwords)
+                   + ". Use these exact spellings.")
+    if model and Path(model).is_file():
+        text, reason = _run_crispasr(binary, backend, model, wav_path,
+                                     timeout, context)
+        if text:
+            return text, None
+    else:
+        reason = "本地识别模型不见了，请在电脑上重装 Agent Office 再试"
+    return None, reason
 
 
 # ================= 本地意图模型 Qwen3-1.7B（0.2.70）=================
@@ -4242,7 +4496,8 @@ def _llm_server_pid_alive(pid):
             out = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
                 capture_output=True, text=True, timeout=5,
-                encoding="utf-8", errors="replace").stdout or ""
+                encoding="utf-8", errors="replace",
+                **_NO_WINDOW).stdout or ""
             return str(pid) in out
         except Exception:
             return False
@@ -4264,7 +4519,7 @@ def _llm_server_kill_pid(pid):
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10, **_NO_WINDOW)
         else:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -4598,7 +4853,8 @@ def _cloud_fail_reason(exc, kind="asr"):
 
 
 def _load_cloud_asr():
-    """读 data/cloud_asr.json（用户自填的通用云端 ASR key）。
+    """读 data/cloud_asr.json（用户自填的通用云端 key；2026-12-03 起
+    只做意图判断，不做转写）。
     字段：api_key（必填）、base_url（必填，和 key 同一家服务商的地址）、
     asr_model（缺省 qwen3.8-omni-flash）。意图模型优先读 intent_model，
     没有再退到 asr_model。文件不存在、JSON 坏了、api_key 为空、base_url 为空，
@@ -4623,10 +4879,9 @@ def _load_cloud_asr():
     base_url = (base_url or "").strip().rstrip("/")
     if not base_url:
         return None
-    asr_model = cfg.get("asr_model")
-    if asr_model is not None and not isinstance(asr_model, str):
-        asr_model = str(asr_model)
-    asr_model = (asr_model or "").strip() or _CLOUD_ASR_DEFAULT_MODEL
+    # 0.2.77：云端识别模型固定 qwen3.8-omni-flash，文件里的 asr_model
+    # 不再读（插件 UI 的识别模型下拉已去掉；一个值只留桥上缺省这一个来源）。
+    asr_model = _CLOUD_ASR_DEFAULT_MODEL
     intent_model = cfg.get("intent_model")
     if intent_model is not None and not isinstance(intent_model, str):
         intent_model = str(intent_model)
@@ -4690,90 +4945,6 @@ def _api_url(base, path):
     if b.endswith("/v1"):
         return b + path
     return b + "/v1" + path
-
-
-def _cloud_asr(audio_bytes, fmt, cfg=None):
-    """云端 ASR（0.2.68 起是本地的后备，不再是唯一识别路径；0.2.57–0.2.67
-    期间是唯一路径，本地 Zipformer 已删）：把音频以
-    base64 附在 chat completions 消息里（input_audio），让通用大模型
-    逐字转写。Whisper 已否决（0.2.50，不再调语音转写专用接口）：主流
-    服务商不提供 Whisper；2026-11-30 真调验证：gpt-4o-mini 不接受音频
-    输入（400），qwen3.8-omni-flash 可转写且准确。
-    思考强度=关：只转写、不推理。temperature 0 + 提示词“只输出转写
-    文本，不要解释、不要推理”已经等于不思考；qwen omni-flash 与
-    gpt-4o-mini 在 OpenAI 兼容接口里没有单独的思考强度参数可设，
-    不加未经验证的字段（加错会让唯一识别路径直接 400）。
-    fmt="wav" 直接发，fmt="raw"（裸 PCM）先包成 WAV 再发。返回识别出的
-    文本（strip 后）；失败、超时、回包无内容返回 None。失败时记一行
-    原因，调用方直接报错。cfg 不传时自己读一次配置；绝不记 api_key
-    到日志。"""
-    text, _err = _cloud_asr_with_reason(audio_bytes, fmt, cfg)
-    return text
-
-
-def _cloud_asr_with_reason(audio_bytes, fmt, cfg=None):
-    """和 _cloud_asr 一样的调用，但失败时同时返回一句大白话原因。
-    返回 (text_or_None, error_or_None)：成功时 error 是 None；失败时
-    text 是 None，error 是一句能直接念给用户听的话（401/404/超时/
-    连不上/回包看不懂都分开说，见 _cloud_fail_reason）。老调用点
-    只关心文本的继续用 _cloud_asr，不用改。"""
-    if cfg is None:
-        cfg = _load_cloud_asr()
-    if cfg is None:
-        err = "云端 Key 或地址没填，请在 Web88 里填云端 Key 和云端地址"
-        log.info(f"[agent-office] cloud ASR failed: {err}")
-        return None, err
-    if not audio_bytes:
-        err = "没收到声音，请再说一遍"
-        log.info(f"[agent-office] cloud ASR failed: {err}")
-        return None, err
-    if fmt == "raw":
-        try:
-            wav_bytes = _pcm_to_wav_bytes(audio_bytes)
-        except Exception:
-            err = "没收到声音，请再说一遍"
-            log.info(f"[agent-office] cloud ASR failed: {err}")
-            return None, err
-    else:
-        wav_bytes = audio_bytes
-    b64 = base64.b64encode(wav_bytes).decode("ascii")
-    body = {"model": cfg["asr_model"], "temperature": 0,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": _CLOUD_ASR_TRANSCRIBE_PROMPT},
-                {"type": "input_audio",
-                 "input_audio": {"data": b64, "format": "wav"}}]}]}
-    req = urllib.request.Request(
-        _api_url(cfg["base_url"], "/chat/completions"),
-        data=json.dumps(body).encode("utf-8"), method="POST",
-        headers={"content-type": "application/json",
-                 "Authorization": "Bearer " + cfg["api_key"]})
-    try:
-        with urllib.request.urlopen(req, timeout=_CLOUD_ASR_TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except Exception as e:
-        err = _cloud_fail_reason(e)
-        log.info(f"[agent-office] cloud ASR failed: {err}")
-        return None, err
-    try:
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError("not a dict")
-        choices = data.get("choices") or []
-        if not isinstance(choices, list) or not choices:
-            raise ValueError("no choices")
-        msg = choices[0] if isinstance(choices[0], dict) else {}
-        content = (msg.get("message") or {}).get("content") \
-            if isinstance(msg.get("message"), dict) else None
-        text = (content or "").strip()
-    except Exception:
-        err = "服务商返回的内容看不懂，请检查 Web88 里填的云端地址"
-        log.info(f"[agent-office] cloud ASR failed: {err}")
-        return None, err
-    if not text:
-        err = "没听清，请再说一遍"
-        log.info(f"[agent-office] cloud ASR failed: {err}")
-        return None, err
-    return text, None
 
 
 def _cloud_intent(text, cfg=None):
@@ -4863,6 +5034,223 @@ def _cloud_say(scene, cfg=None):
     if said is None:
         log.info("[agent-office] cloud say failed: 空输出或太啰嗦")
     return said
+
+
+# ================= Personal agent 决策（0.2.75，0.2.76 加追问/确认/跟进） =================
+# 小黑的人设与每轮决策：带记忆 + 人设，问大模型一句——这句话是派给
+# harness 干活（dispatch）、问所有任务进度（progress）、直接回一句话
+# 就行（reply），还是听不清要反问（ask）。只输出一个 JSON 对象。
+# 云端优先（_cloud_agent_decide，走用户在 Web88 里选的意图模型，
+# 模型不写死）；云端不可用/解析失败时走本地 Qwen3 同一套 JSON 决策
+# （_local_agent_decide，无 key 兜底）；都失败才走旧的一词意图链
+# （_cloud_intent → _local_qwen3_intent → _classify_intent_llm），
+# 行为与 0.2.74 完全一致。决策失败绝不报错、绝不断语音。
+_PA_SYSTEM = (
+    "你是小黑，主人的私人语音助理。说话简洁直接，像个靠谱的助手："
+    "不说书呆子话，不背书，不啰嗦，不解释，不加前后缀。"
+    "你记得最近的对话和任务，能接上文。\n"
+    "下面是最近几轮对话，和主人刚说的一句话。判断这句话该做什么，"
+    "只输出一个 JSON 对象，不要解释：\n"
+    "{\"action\": \"dispatch\", \"confirm\": \"\"}：主人让 agent 干一件具体的事"
+    "（写代码、查资料、改文件、办事），要派给 harness。如果主人刚回答了你"
+    "上一轮的追问，confirm 填一句简短的确认（比如“明白了，我去做”）；"
+    "否则 confirm 留空。\n"
+    "{\"action\": \"progress\", \"reply\": \"\"}：主人在问所有任务的进度、"
+    "状态、做完没有。\n"
+    "{\"action\": \"reply\", \"reply\": \"一句话\"}：闲聊、打招呼、确认、感谢，"
+    "或者问一句你能直接回的话，不用派给 harness。reply 填一句自然口语，"
+    "不超过 60 字，简洁直接。主人说没了、不用了、没事了，就是对话结束，"
+    "直接回一句简短的话（如“好的”），不要再问。\n"
+    "{\"action\": \"ask\", \"reply\": \"一句话问题\"}：信息不全、没法派发，"
+    "先问一个最关键的问题。reply 填一句自然口语的问题（不超过 60 字）："
+    "只问缺的那一点，结合主人已经说过的话，不要重复问已经问过的问题。"
+    "最多连问 2 次；问过 2 次还不明确，就不要再问了。"
+)
+
+
+def _parse_agent_decision(raw):
+    """解析大模型的 JSON 决策。返回 (action, reply, confirm)：
+    action 是 dispatch/progress/reply/ask 之一；reply 是 reply/ask 时
+    的一句话（直接回话 / 追问的问题，_clean_say 过，只取第一句）；
+    confirm 只在 dispatch 时有（追问后才明确的简短确认，_clean_say
+    过），其余为空串。解析不出、动作不在四个里、reply/ask 该有却没
+    有，都回 (None, None, None)，调用方走旧的一词意图链。绝不抛异常。"""
+    if not raw:
+        return None, None, None
+    try:
+        s = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
+        i = s.find("{")
+        j = s.rfind("}")
+        if i < 0 or j < 0 or j <= i:
+            return None, None, None
+        data = json.loads(s[i:j + 1])
+    except Exception:
+        return None, None, None
+    if not isinstance(data, dict):
+        return None, None, None
+    action = (data.get("action") or "").strip().lower()
+    if action not in ("dispatch", "progress", "reply", "ask"):
+        return None, None, None
+    if action in ("reply", "ask"):
+        rep = data.get("reply")
+        if rep is not None and not isinstance(rep, str):
+            rep = str(rep)
+        said = _clean_say(rep or "")
+        if not said:
+            return None, None, None
+        return action, said, ""
+    if action == "dispatch":
+        conf = data.get("confirm")
+        # confirm 不是字符串（如数字）就是模型写坏了，直接丢掉、不硬转：
+        # 转成 "123" 再念出来比不确认更糟。
+        if not isinstance(conf, str):
+            conf = ""
+        said = _clean_say(conf or "") or ""
+        return "dispatch", "", said
+    return action, "", ""
+
+
+def _agent_decide_user_text(text):
+    """决策调用的 user 消息：最近对话 + 主人刚说的话。没有记忆时只剩后一句。"""
+    history = _memory_history_text()
+    if history:
+        return "[最近对话]\n" + history + "\n主人刚说：" + (text or "").strip()
+    return "主人刚说：" + (text or "").strip()
+
+
+def _cloud_agent_decide(text, cfg=None):
+    """云端 personal agent 决策：带记忆 + 人设，问意图模型一句。
+    返回 (action, reply, confirm)；失败、超时、回包解析失败、决策解析
+    不出，都回 (None, None, None)，调用方走旧链。绝不记 api_key 到日志。"""
+    t = (text or "").strip()
+    if not t:
+        return None, None, None
+    if cfg is None:
+        cfg = _load_cloud_asr()
+    if cfg is None:
+        return None, None, None
+    body = {"model": cfg["intent_model"], "max_tokens": 120, "temperature": 0,
+            "messages": [{"role": "system", "content": _PA_SYSTEM},
+                         {"role": "user",
+                          "content": _agent_decide_user_text(t)}]}
+    req = urllib.request.Request(
+        _api_url(cfg["base_url"], "/chat/completions"),
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"content-type": "application/json",
+                 "Authorization": "Bearer " + cfg["api_key"]})
+    try:
+        with urllib.request.urlopen(req, timeout=_LLM_INTENT_TIMEOUT) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        log.info(f"[agent-office] cloud agent decide failed: "
+                 f"{_cloud_fail_reason(e, kind='intent')}")
+        return None, None, None
+    try:
+        data = json.loads(raw)
+        reply = (data["choices"][0]["message"]["content"] or "")
+    except Exception:
+        log.info("[agent-office] cloud agent decide failed: 回包解析失败")
+        return None, None, None
+    action, said, confirm = _parse_agent_decision(reply)
+    if action is None:
+        log.info("[agent-office] cloud agent decide failed: "
+                 f"看不懂的决策 {reply[:60]!r}")
+    return action, said, confirm
+
+
+def _local_agent_decide(text, cfg=None):
+    """本地 Qwen3 personal agent 决策（无 key 兜底）：同一套 JSON 决策
+    + 人设 + 记忆。返回 (action, reply, confirm)；失败回
+    (None, None, None)，调用方走旧的一词意图。思考模式必须关：
+    user 末尾加 " /no_think"。"""
+    t = (text or "").strip()
+    if not t:
+        return None, None, None
+    if cfg is None:
+        cfg = _load_local_llm()
+    try:
+        timeout = int(cfg.get("timeout") or _LOCAL_LLM_TIMEOUT)
+    except Exception:
+        timeout = _LOCAL_LLM_TIMEOUT
+    if timeout <= 0:
+        timeout = _LOCAL_LLM_TIMEOUT
+    body = {"messages": [
+                {"role": "system", "content": _PA_SYSTEM},
+                {"role": "user",
+                 "content": _agent_decide_user_text(t) + " /no_think"}],
+            "temperature": 0, "max_tokens": 120, "stream": False}
+    try:
+        req = urllib.request.Request(
+            _llm_server_url(cfg) + "/v1/chat/completions",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        log.info("[agent-office] local agent decide unavailable: "
+                 f"{e.__class__.__name__}")
+        return None, None, None
+    try:
+        data = json.loads(raw)
+        reply = (data["choices"][0]["message"]["content"] or "")
+    except Exception:
+        log.info("[agent-office] local agent decide unavailable: 回包解析失败")
+        return None, None, None
+    action, said, confirm = _parse_agent_decision(reply)
+    if action is None:
+        log.info("[agent-office] local agent decide unavailable: "
+                 f"看不懂的决策 {reply[:60]!r}")
+    return action, said, confirm
+
+
+def _consecutive_asks():
+    """最近连续几轮是 ask（追问次数），用于“最多连问 2 次”的上限。
+    派发/直接回话/进度都会打断连续计数。绝不抛异常。"""
+    try:
+        with _MEMORY_LOCK:
+            rounds = list(_memory.get("rounds") or [])
+    except Exception:
+        rounds = []
+    n = 0
+    for r in reversed(rounds):
+        if (r.get("action") or "") == "ask":
+            n += 1
+        else:
+            break
+    return n
+
+
+def _last_memory_action():
+    """最近一轮记忆里的动作（dispatch/reply/progress/ask/error），
+    用于判断“这轮是不是在回答上一轮的追问”。没有记忆回空串。"""
+    try:
+        with _MEMORY_LOCK:
+            rounds = _memory.get("rounds") or []
+        if rounds:
+            return (rounds[-1].get("action") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _followup_line(cloud_cfg=None):
+    """汇报完留会话的跟进问句：先让模型现说一句自然的（本地 Qwen3 →
+    云端），都说不出来就用缺省“还有什么要做的吗？”。绝不抛异常、
+    绝不断语音。只在派发成功后调一次。"""
+    scene = "汇报完一件任务，问主人还有什么要做的"
+    said = None
+    try:
+        said = _local_llm_say(scene)
+    except Exception:
+        said = None
+    if not said and cloud_cfg is not None:
+        try:
+            said = _cloud_say(scene, cloud_cfg)
+        except Exception:
+            said = None
+    return said or "还有什么要做的吗？"
 
 
 _PROGRESS_RECENT_SECONDS = 3600  # 刚做完/出问题了只算 60 分钟内的
@@ -5151,7 +5539,8 @@ def _kill_process_tree(proc, tag="claude"):
             try:
                 subprocess.run(["taskkill", "/T", "/F", "/PID",
                                 str(proc.pid)],
-                               capture_output=True, timeout=15)
+                               capture_output=True, timeout=15,
+                               **_NO_WINDOW)
             except Exception:
                 pass
         else:
@@ -5173,7 +5562,8 @@ def _kill_process_tree(proc, tag="claude"):
                 if os.name == "nt":
                     subprocess.run(["taskkill", "/T", "/F", "/PID",
                                     str(proc.pid)],
-                                   capture_output=True, timeout=15)
+                                   capture_output=True, timeout=15,
+                                   **_NO_WINDOW)
                 else:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except Exception:
@@ -5357,7 +5747,8 @@ def _resolve_cursor_bin():
         try:
             r = subprocess.run([agent, "--version"], capture_output=True,
                                text=True, timeout=10,
-                               encoding="utf-8", errors="replace")
+                               encoding="utf-8", errors="replace",
+                               **_NO_WINDOW)
             out = (r.stdout or "") + (r.stderr or "")
             if "cursor" in out.lower():
                 return agent
@@ -6620,8 +7011,13 @@ def voice():
     表单可带 harness（用哪个 agent，默认 AGENT_HARNESS）与 session_id
     （续接哪句会话，pin 住不串到别的窗口）。自定义应答词也随表单来
     （say_* 字段，0.2.71，桥侧 4 句）：先取出来；没传回缺省，传空走
-    自然语言（_resolve_voice_phrase）。"""
+    自然语言（_resolve_voice_phrase）。热词也随表单来（asr_hotwords
+    字段，0.2.78，Web88“语音热词”一栏）：没传用文件/缺省短表，传空
+    不用热词。"""
     phrases = _voice_phrases(request.form)
+    # 热词（0.2.78）：Web88 里用户改的，随表单发来、桥存盘
+    # data/asr_hotwords.json，下次转写就用新的，不用重启桥。
+    hotwords = _asr_hotwords(request.form)
     cloud_cfg = None
     if "audio" not in request.files:
         return jsonify({"ok": False, "error": "没有收到音频，请再说一遍"}), 400
@@ -6664,22 +7060,18 @@ def voice():
                          "cloud disabled")
             else:
                 global _LAST_FORM_CLOUD_CFG
-                # 0.2.62：语音识别模型也可以在 Web88 里换（cloud_asr_model
-                # 表单字段），表单带了就优先用它；不带就沿用插件 UI 保存的
-                # asr_model，没有就用缺省 qwen。服务商没有 qwen 也能用。
-                # 表单的模型也记进 _LAST_FORM_CLOUD_CFG，方便 /cloud_models
-                # 用同一份 key。绝不在日志里打 key。
-                _form_asr = (request.form.get("cloud_asr_model") or "").strip()
+                # 0.2.77：云端识别模型固定 qwen3.8-omni-flash，不占配置位、
+                # 不再从表单或保存值里读（脚本 0.2.81 起不再发 cloud_asr_model，
+                # 插件 UI 的识别模型下拉也已去掉；一个值只留桥上缺省这一个来源）。
+                # 意图模型随表单发来（Web88 大模型下拉），没有就读保存值、
+                # 再退到识别模型。表单的 key/地址记进 _LAST_FORM_CLOUD_CFG，
+                # 方便 /cloud_models 用同一份 key。绝不在日志里打 key。
                 _form_llm = (request.form.get("cloud_intent_model") or "").strip()
                 _LAST_FORM_CLOUD_CFG = {"api_key": _form_key,
                                         "base_url": _form_base}
-                if _form_asr:
-                    _LAST_FORM_CLOUD_CFG["asr_model"] = _form_asr
                 if _form_llm:
                     _LAST_FORM_CLOUD_CFG["intent_model"] = _form_llm
-                # 0.2.63：意图分类直接用 asr_model，不再读单独的
-                # cloud_intent_model 表单字段（Web88 上已去掉那一栏）。
-                _asr = _form_asr or _saved_asr_model() or _CLOUD_ASR_DEFAULT_MODEL
+                _asr = _CLOUD_ASR_DEFAULT_MODEL
                 _llm = _form_llm or _saved_intent_model() or _asr
                 cloud_cfg = {"api_key": _form_key, "base_url": _form_base,
                              "asr_model": _asr,
@@ -6687,12 +7079,12 @@ def voice():
                 log.info("[agent-office] cloud cfg: from Web88 form")
         else:
             cloud_cfg = _load_cloud_asr()
-        # ASR：本地为主、云端为辅（0.2.68，chong 2026-12-01 定）。
-        # 先走本地 X-ASR（_local_asr，CrispASR CLI）：本地成功就用本地
-        # 结果，不调云端；本地失败或不可用（模型/程序缺失、超时、空
-        # 结果）才走云端（_cloud_asr_with_reason，key/地址仍从 Web88
-        # 表单或 data/cloud_asr.json 来，不改）。每次回落都记一行原
-        # 因，不静默回落。裸 PCM 先包成 WAV 再给本地（crispasr 只要 WAV）。
+        # ASR：只走本地 qwen3（固定链路，不加兜底；chong 2026-12-03
+        # 定：淘汰的 X-ASR / 云端 ASR 备用都不再回来）。先走本地
+        # qwen3（_local_asr，CrispASR CLI，热词 --context）：本地
+        # 成功就用本地结果；本地失败或不可用（模型/程序缺失、超时、
+        # 空结果）就明确报错，不换别的 ASR。裸 PCM 先包成 WAV 再给
+        # 本地（crispasr 只要 WAV）。
         text = None
         _local_reason = None
         with open(tmp.name, "rb") as _af:
@@ -6710,40 +7102,24 @@ def voice():
             except Exception:
                 _wav_for_local = None
         if _wav_for_local:
-            text, _local_reason = _local_asr(_wav_for_local)
+            text, _local_reason = _local_asr(_wav_for_local,
+                                             hotwords=hotwords)
             if text:
                 log.info(f"[agent-office] local ASR: {text!r}")
             elif _local_reason:
-                log.info(f"[agent-office] local ASR fallback: "
-                         f"{_local_reason}，走云端")
-        if not text and cloud_cfg is not None:
-            # 失败原因不再丢掉：401/404/超时/连不上/回包看不懂各是一句
-            # 大白话，直接念给用户听，不用再来问为什么失败。
-            text, _asr_error = _cloud_asr_with_reason(_ab, _fmt, cloud_cfg)
-            if text:
-                log.info(f"[agent-office] cloud ASR: {text!r}")
+                log.info(f"[agent-office] local ASR failed: {_local_reason}")
         if _tmp_wav is not None:
             try:
                 os.unlink(_tmp_wav.name)
             except Exception:
                 pass
         if not text:
-            # 本地和云端都没听出来：云端真调过且报了错，就用云端的区
-            # 分过的原因（key 不对/地址不对/超时/连不上）；云端根本
-            # 没配（或只填了 key 没填地址），就把本地失败的原因也带
-            # 上，让用户知道两边各卡在哪。
-            if _asr_error and cloud_cfg is not None:
-                _msg = _asr_error
-            elif _local_reason and _asr_error:
-                _msg = f"本地识别失败（{_local_reason}），{_asr_error}"
-            elif _local_reason:
-                _msg = (f"本地识别失败（{_local_reason}），云端 Key 或"
-                        "地址没填，请在 Web88 里填云端 Key 和云端地址")
-            elif _asr_error:
-                _msg = _asr_error
+            # 本地没听出来：直接报本地失败的原因，让用户知道卡在哪；
+            # 不走云端 ASR（已拿掉），云端模型只做意图判断。
+            if _local_reason:
+                _msg = f"本地识别失败（{_local_reason}）"
             else:
-                _msg = ("云端 Key 或地址没填，请在 Web88 里填"
-                        "云端 Key 和云端地址")
+                _msg = "没听清，请再说一遍"
             resp = Response(_msg, content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "error"
             return resp
@@ -6766,6 +7142,7 @@ def voice():
                 no_tasks_text=lambda: _resolve_voice_phrase(
                     "say_no_tasks", phrases, cloud_cfg))
             log.info(f"[agent-office] progress query: {summary!r}")
+            _memory_add(text, "progress", summary, None, None, "done")
             resp = Response(summary, content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "done"
             return resp
@@ -6781,8 +7158,10 @@ def voice():
             _round0 = 1
         if _round0 <= 1 and _is_vague_action(text):
             log.info(f"[agent-office] rule-first vague action, ask back: {text!r}")
-            resp = Response(_resolve_voice_phrase(
-                "say_vague_ask", phrases, cloud_cfg),
+            _vague_ask = _resolve_voice_phrase(
+                "say_vague_ask", phrases, cloud_cfg)
+            _memory_add(text, "ask", _vague_ask, None, None, "ask")
+            resp = Response(_vague_ask,
                             content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "ask"
             resp.headers["X-Agent-Step"] = ""
@@ -6800,6 +7179,7 @@ def voice():
                 no_tasks_text=lambda: _resolve_voice_phrase(
                     "say_no_tasks", phrases, cloud_cfg))
             log.info(f"[agent-office] imperative progress query: {summary!r}")
+            _memory_add(text, "progress", summary, None, None, "done")
             resp = Response(summary, content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "done"
             return resp
@@ -6817,39 +7197,114 @@ def voice():
         # 只看本轮文本。0.2.50：反问不设字数上限，长文本拿不准也反问。
         # 自我纠正例外（0.2.70）：带“不对/不是/反正”的句不走任务
         # 标记短路——句首动词可能已被用户自己改掉，进意图块由模型定。
-        if not _has_task_marker(text) or _has_self_correction(text):
-            # 意图：规则 1/2 在上面已经回了；这里先走本地 Qwen3
-            # （0.2.70），本地不可用才走云端兜底（_cloud_intent /
-            # _classify_intent_llm，原逻辑不动）。本地回“反问”记
-            # 成 ask：第一轮直接反问，第二轮放行走下达（与 intent
-            # 是 None 时的规矩一致，不死循环）。
+        # 0.2.76：回答上一轮追问时也走大模型决策（上一轮是 ask 就算
+        # 文本带任务标记也先判断——答清楚了没有，模型说了算），不然
+        # 追问的回答带个“帮我”就直接硬派，信息不全也派不出去。
+        _prev_was_ask = _last_memory_action() == "ask"
+        _dispatch_confirm = ""
+        if (not _has_task_marker(text) or _has_self_correction(text)
+                or _prev_was_ask):
+            # Personal agent 决策（0.2.75）：带记忆 + 人设，先问大模型
+            # “派给 harness 还是直接回话”。云端优先（_cloud_agent_decide），
+            # 云端失败/解析不出时走本地 Qwen3 同一套 JSON 决策；都失败
+            # 才走旧的一词意图链（_cloud_intent → _local_qwen3_intent →
+            # _classify_intent_llm，0.2.74 原逻辑，一字不动）。
+            # 决策出 reply/progress 就直接回，不再往下走派发。
+            # 0.2.76：决策出 ask 就直接问大模型现想的问题（带上下文，
+            # 只问缺的那一点），最多连问 2 次；第 3 次还不明确就直接
+            # 回一句、结束，不硬派。决策出 dispatch 且上一轮是追问时，
+            # 派发前先带一句确认（“明白了，我去做”）。
             _cloud_intent_err = None
             _local_intent_err = None
+            _decision = None
+            _decision_reply = ""
+            _decision_confirm = ""
+            _decision_src = None
             if cloud_cfg is not None:
-                intent, _cloud_intent_err = _cloud_intent(text, cloud_cfg)
-                _intent_src = "cloud"
-                if intent is None:
+                _decision, _decision_reply, _decision_confirm = (
+                    _cloud_agent_decide(text, cloud_cfg))
+                _decision_src = "cloud-agent"
+                if _decision is None:
+                    _decision, _decision_reply, _decision_confirm = (
+                        _local_agent_decide(text))
+                    _decision_src = "local-agent"
+            else:
+                _decision, _decision_reply, _decision_confirm = (
+                    _local_agent_decide(text))
+                _decision_src = "local-agent"
+            if _decision is not None:
+                log.info(f"[agent-office] agent decide: {_decision!r} "
+                         f"({_decision_src}) for {text!r}")
+            if _decision == "reply":
+                _memory_add(text, "reply", _decision_reply,
+                            None, None, "done")
+                resp = Response(_decision_reply,
+                                content_type="text/plain; charset=utf-8")
+                resp.headers["X-Agent-Phase"] = "done"
+                return resp
+            if _decision == "progress":
+                summary = _progress_summary(
+                    no_tasks_text=lambda: _resolve_voice_phrase(
+                        "say_no_tasks", phrases, cloud_cfg))
+                log.info(f"[agent-office] progress query (agent decide): "
+                         f"{summary!r}")
+                _memory_add(text, "progress", summary, None, None, "done")
+                resp = Response(summary, content_type="text/plain; charset=utf-8")
+                resp.headers["X-Agent-Phase"] = "done"
+                return resp
+            if _decision == "ask":
+                if _consecutive_asks() >= 2:
+                    # 连问 2 次还不明确：不再问、不硬派，直接回一句结束。
+                    _stuck = "我还是没太明白，你换个说法再跟我说。"
+                    log.info("[agent-office] ask twice, still unclear: "
+                             f"give up politely for {text!r}")
+                    _memory_add(text, "reply", _stuck, None, None, "done")
+                    resp = Response(_stuck,
+                                    content_type="text/plain; charset=utf-8")
+                    resp.headers["X-Agent-Phase"] = "done"
+                    return resp
+                _q = _decision_reply or _resolve_voice_phrase(
+                    "say_intent_ask", phrases, cloud_cfg)
+                log.info(f"[agent-office] agent ask back: {_q!r} "
+                         f"for {text!r}")
+                _memory_add(text, "ask", _q, None, None, "ask")
+                resp = Response(_q, content_type="text/plain; charset=utf-8")
+                resp.headers["X-Agent-Phase"] = "ask"
+                resp.headers["X-Agent-Step"] = ""
+                return resp
+            if _decision == "dispatch":
+                intent = "task"
+                # 追问后才明确的派发才带确认；首轮直接派发不用确认。
+                if _prev_was_ask and _decision_confirm:
+                    _dispatch_confirm = _decision_confirm
+            else:
+                # 决策没出来：走旧的一词意图链（原逻辑不动）。
+                if cloud_cfg is not None:
+                    intent, _cloud_intent_err = _cloud_intent(text, cloud_cfg)
+                    _intent_src = "cloud"
+                    if intent is None:
+                        intent, _local_intent_err = _local_qwen3_intent(text)
+                        _intent_src = "local-qwen3"
+                        if _local_intent_err:
+                            log.info("[agent-office] local intent failed: "
+                                     f"{_local_intent_err}")
+                else:
                     intent, _local_intent_err = _local_qwen3_intent(text)
                     _intent_src = "local-qwen3"
                     if _local_intent_err:
                         log.info("[agent-office] local intent failed: "
                                  f"{_local_intent_err}")
-            else:
-                intent, _local_intent_err = _local_qwen3_intent(text)
-                _intent_src = "local-qwen3"
-                if _local_intent_err:
-                    log.info("[agent-office] local intent failed: "
-                             f"{_local_intent_err}")
-                if intent is None:
-                    intent = _classify_intent_llm(text)
-                    _intent_src = "magpie"
-            log.info(f"[agent-office] intent: {intent!r} "
-                     f"({_intent_src}) for {text!r}")
+                    if intent is None:
+                        intent = _classify_intent_llm(text)
+                        _intent_src = "magpie"
+                log.info(f"[agent-office] intent: {intent!r} "
+                         f"({_intent_src}) for {text!r}")
             if intent == "progress":
                 summary = _progress_summary(
                     no_tasks_text=lambda: _resolve_voice_phrase(
                     "say_no_tasks", phrases, cloud_cfg))
                 log.info(f"[agent-office] progress query (llm): {summary!r}")
+                _memory_add(text, "progress", summary, None, None, "done")
                 resp = Response(summary, content_type="text/plain; charset=utf-8")
                 resp.headers["X-Agent-Phase"] = "done"
                 return resp
@@ -6864,6 +7319,7 @@ def voice():
                     no_tasks_text=lambda: _resolve_voice_phrase(
                     "say_no_tasks", phrases, cloud_cfg))
                 log.info(f"[agent-office] progress query (round 2): {summary!r}")
+                _memory_add(text, "progress", summary, None, None, "done")
                 resp = Response(summary, content_type="text/plain; charset=utf-8")
                 resp.headers["X-Agent-Phase"] = "done"
                 return resp
@@ -6873,6 +7329,8 @@ def voice():
                 if intent is None and _cloud_intent_err:
                     log.info("[agent-office] intent config error, "
                              f"speak reason: {_cloud_intent_err!r}")
+                    _memory_add(text, "error", _cloud_intent_err,
+                                None, None, "error")
                     resp = Response(_cloud_intent_err,
                                     content_type="text/plain; charset=utf-8")
                     resp.headers["X-Agent-Phase"] = "error"
@@ -6880,19 +7338,46 @@ def voice():
                 _ask = _resolve_voice_phrase(
                     "say_intent_ask", phrases, cloud_cfg)
                 log.info(f"[agent-office] intent unclear, ask back: {text!r}")
+                _memory_add(text, "ask", _ask, None, None, "ask")
                 resp = Response(_ask, content_type="text/plain; charset=utf-8")
                 resp.headers["X-Agent-Phase"] = "ask"
                 resp.headers["X-Agent-Step"] = ""
                 return resp
         harness = (request.form.get("harness") or "").strip().lower() or None
         pin_sid = (request.form.get("session_id") or "").strip() or None
+        # _round 上面只在“无任务标记才走决策”的分支里算过：带任务标记
+        # 的句会跳过那个分支，这里再算一次（同一表单字段），免得
+        # _round 没绑定就走到下面的上限判断（0.2.79 台架抓到的 bug）。
+        try:
+            _round = int((request.form.get("round") or "1").strip() or "1")
+        except ValueError:
+            _round = 1
         # 没指定目标窗口，先提醒、不执行（0.2.69）：没点 🎯 就不再默认
         # 走 Claude Code 固定语音会话。进度查询在上面已经回了，不受影响；
         # 意图反问也不执行，同样不受影响——只拦真正要派发任务的指令。
+        # 0.2.79：没目标时原来回 phase=ask，脚本就再录一轮续问，最多
+        # 6 轮——用户不点目标就反覆问同一句，每轮还各闪一次终端窗口
+        # （ASR 子进程）。目标得用户去插件里点，说话重试变不出来，
+        # 所以只问两轮：第 3 轮起明确告知、回 phase=done 结束本轮，
+        # 不再续问、不再弹窗口。选好目标再叫我，是新的一轮。
         if not _has_voice_target(harness, pin_sid):
+            if _round >= 3:
+                log.info("[agent-office] voice no target: "
+                         "asked twice, give up clearly")
+                _no_target_final = ("还是没有选目标窗口。请先在插件里点 "
+                                    "🎯 选一个目标窗口，选好再叫我。")
+                _memory_add(text, "reply", _no_target_final,
+                            None, None, "done")
+                resp = Response(_no_target_final,
+                                content_type="text/plain; charset=utf-8")
+                resp.headers["X-Agent-Phase"] = "done"
+                resp.headers["X-Agent-Step"] = ""
+                return resp
             log.info("[agent-office] voice no target: remind to pick one")
-            resp = Response(_resolve_voice_phrase(
-                "say_no_target", phrases, cloud_cfg),
+            _no_target = _resolve_voice_phrase(
+                "say_no_target", phrases, cloud_cfg)
+            _memory_add(text, "ask", _no_target, None, None, "ask")
+            resp = Response(_no_target,
                             content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "ask"
             resp.headers["X-Agent-Step"] = ""
@@ -6901,8 +7386,11 @@ def voice():
             r = ask_agent(text, harness=harness, session_id=pin_sid)
         except Exception as e:
             log.exception("[agent-office] agent call failed")
-            resp = Response(f"桥这边出了问题（{e.__class__.__name__}），"
-                            "请重启电脑上的 Agent Office 再试。",
+            _agent_err = (f"桥这边出了问题（{e.__class__.__name__}），"
+                          "请重启电脑上的 Agent Office 再试。")
+            _memory_add(text, "error", _agent_err,
+                        harness, pin_sid, "error")
+            resp = Response(_agent_err,
                             content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "error"
             return resp
@@ -6911,6 +7399,8 @@ def voice():
             # 报错也带上是谁出的错（0.2.69）：用户一听就知道是哪个
             # harness 没接住，不用再猜。报错本身已带 harness 名时不重复加。
             err_spoken = _prefix_harness_name(r["error"], r.get("harness"))
+            _memory_add(text, "error", err_spoken, r.get("harness"),
+                        r.get("session_id"), "error")
             resp = Response(err_spoken, content_type="text/plain; charset=utf-8")
             resp.headers["X-Agent-Phase"] = "error"
             if r.get("session_id"):
@@ -6927,8 +7417,23 @@ def voice():
         # 只在前面加名字——确认 + 结果仍由 agent 现想现说，桥不再插
         # 任何固定应答词。
         spoken = _prefix_harness_name(r["reply"], r.get("harness"))
+        # 0.2.76：追问后才明确的派发，先带一句确认再报结果
+        # （“明白了，我去做。Claude Code：已创建……”）。
+        if _dispatch_confirm:
+            spoken = _dispatch_confirm + " " + spoken
+        # 0.2.76：汇报完留会话——harness 做完了（phase=done）才跟进，
+        # 问一句“还有什么要做的吗？”、回 phase=followup，脚本再录一轮，
+        # 用户接话不用重新唤醒；harness 还在问（phase=ask）时不跟进，
+        # 按原来的 ask 走。去重仍按 harness 自己的 phase 记（上面那行），
+        # 不受 followup 影响。
+        _resp_phase = r["phase"]
+        if r["phase"] == "done":
+            spoken = spoken + " " + _followup_line(cloud_cfg)
+            _resp_phase = "followup"
+        _memory_add(text, "dispatch", spoken, r.get("harness"),
+                    r.get("session_id"), _resp_phase)
         resp = Response(spoken, content_type="text/plain; charset=utf-8")
-        resp.headers["X-Agent-Phase"] = r["phase"]
+        resp.headers["X-Agent-Phase"] = _resp_phase
         resp.headers["X-Session-Id"] = r["session_id"] or ""
         resp.headers["X-Agent-Step"] = r["step"] or ""
         resp.headers["X-Agent-Harness"] = r.get("harness") or ""
@@ -7125,6 +7630,19 @@ def sessions():
     return jsonify({"ok": True, "sessions": list_all_sessions()})
 
 
+@app.route("/memory", methods=["GET"])
+def memory():
+    """最近语音对话轮次（插件 Personal Agent 对话框用）：只读，
+    直接回内存里最近 10 轮（用户说了什么、桥回了什么、派给哪个
+    harness、什么状态）。不记 key、不记配置、不写盘。"""
+    try:
+        with _MEMORY_LOCK:
+            rounds = [dict(r) for r in (_memory.get("rounds") or [])]
+    except Exception:
+        rounds = []
+    return jsonify({"ok": True, "rounds": rounds})
+
+
 @app.route("/muted", methods=["GET"])
 def get_muted():
     """已静音的会话号列表。"""
@@ -7191,8 +7709,8 @@ def harness():
 _CLOUD_MODELS_TIMEOUT = 15  # 调服务商 /models 列表的超时（秒）：列表调用
 # 应该几秒就回，15 秒还没回就是服务商有问题，不让脚本的动作一直等。
 _CLOUD_NO_AUDIO_MODELS_ERROR = (
-    "服务商列表里没有我们名单上的能听语音的模型，意图判断仍可用下拉里的模型；"
-    "想换识别模型请换一家服务商地址，再点一次检测。")
+    "这家服务商没有能听语音的模型，云端识别用不了（固定 qwen3.8-omni-flash）；"
+    "意图判断仍可用下拉里的模型。想用云端识别，请换一家服务商地址，再点一次检测。")
 
 
 @app.route("/cloud_models", methods=["GET"])

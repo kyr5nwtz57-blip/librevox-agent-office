@@ -10,9 +10,13 @@
 # LX06-SESSION-MANAGED: on
 # LibreVox Agent Office：唤醒小爱后说通道词（如“小黑出来”），对音箱说话，
 # 电脑上的 Claude Code 接到后处理，音箱用官方 TTS（mibrain）念出回答。
-# 桥接跑在局域网电脑上（Windows/Mac），本地 ASR，不走云端、不走中央服务器。
-# 每轮：录音 -> POST /voice -> 官方 TTS 念回答。agent 问问题时（phase=ask），
-# 再录一轮用户回答续接，最多 3 轮。
+# 桥接跑在局域网电脑上（Windows/Mac），本地 ASR 转文字、云端大模型判意图，
+# 不走中央服务器。
+# 每轮：录音 -> POST /voice -> 官方 TTS 念回答。agent 问问题时（phase=ask）
+# 或汇报完留会话时（phase=followup，0.2.80），再录一轮用户回答续接，
+# 最多 6 轮（7 分钟总保护还在）。
+# 0.2.84：录音时灯环亮红橙色（L=9）、录完就灭；只在有官方控灯入口
+# （/bin/show_led）的机器上亮，没有就静默跳过，绝不影响录音本身。
 # 本文件同时是常驻播报监听：无参数或带 --listener 运行时进入监听模式，
 # 后台每 5 秒取桥上待播报、桌面任务一做完音箱就念，不用等用户喊醒。
 # 开机自启靠 webd 的常驻名单（/data/lx06/keeper/resident → /data/init.sh
@@ -21,9 +25,9 @@
 # 注意：# LX06-RESIDENT: on 只是 Web88 的显示标记，不启动任何进程；
 # 真正的开机拉起靠常驻名单 + init.sh 托管块（见 ensure_resident）。
 # LX06-EXTENSION-BEGIN
-# {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址","type":"text","placeholder":"http://电脑的局域网IP:8090，看电脑上 Agent Office 窗口里显示的地址","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，留空=不限；两项都留空时默认限 120 秒）","type":"number","min":0,"format":"integer","placeholder":"留空=不限，停录仍按静音那栏走"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（秒，留空=不停；两项都留空时默认 3 秒）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词）","type":"text","format":"words","default":"说完了","maxBytes":32},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（留空关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端 Key（已保存会显示为 ••••••）","type":"password","placeholder":"已保存会显示为 ••••••；留空=全部走本地","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（有 Key 才填）","type":"text","placeholder":"和 key 同一家服务商的地址，不要填别家的","maxBytes":128},{"name":"cloud_llm_model_pick","env":"AGENT_CLOUD_LLM_MODEL_PICK","label":"大模型（意图判断）","type":"select","dynamic":true,"default":"deepseek-flash","options":["deepseek-flash"],"maxBytes":128},{"name":"say_no_progress","env":"AGENT_SAY_NO_PROGRESS","label":"只听回报、没有新进展时说的话","type":"text","default":"暂时没有新的进展。","maxBytes":256,"placeholder":"留空=不说，保持安静"},{"name":"say_please_speak","env":"AGENT_SAY_PLEASE_SPEAK","label":"每轮录音前提示说的话","type":"text","default":"请讲","maxBytes":256,"placeholder":"留空=不说，直接录音"},{"name":"say_bridge_vague_ask","env":"AGENT_SAY_BRIDGE_VAGUE_ASK","label":"话没说明白时反问的话","type":"text","default":"你说的那个是指什么？能再说具体一点吗？","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_intent_ask","env":"AGENT_SAY_BRIDGE_INTENT_ASK","label":"分不清查进度还是做事时反问的话","type":"text","default":"你是想查所有任务的进度，还是要我帮你做一件具体的事？","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_no_target","env":"AGENT_SAY_BRIDGE_NO_TARGET","label":"没选目标窗口时提醒的话","type":"text","default":"请先在插件里点 🎯 选一个目标窗口，选好再跟我说要做什么。","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_no_tasks","env":"AGENT_SAY_BRIDGE_NO_TASKS","label":"查进度、一个任务都没有时说的话","type":"text","default":"现在没有正在跑的任务。","maxBytes":256,"placeholder":"留空=让智能体现场说一句"}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_llm_model_pick","say_no_progress","say_please_speak","say_bridge_vague_ask","say_bridge_intent_ask","say_bridge_no_target","say_bridge_no_tasks"]},{"id":"detect_models","label":"检测可用模型","fields":["bridge_url","cloud_api_key","cloud_base_url"]}]}
+# {"version":1,"title":"LibreVox Agent Office","description":"对音箱说一句话，电脑上的 agent 接到后处理，音箱开口汇报结果。桥接地址填电脑的局域网地址。说完任务后说一声结束词（如“说完了”），音箱就知道你说完了。已保存的配置都会照实显示出来；云端 Key 只显示 •••• 加末 4 位，看得到存的是哪个 Key，完整 Key 不会显示出来。","load":"load","fields":[{"name":"bridge_url","env":"AGENT_BRIDGE_URL","label":"桥接地址（电脑上 Agent Office 的地址）","type":"text","placeholder":"http://电脑的局域网IP:8090，照电脑上 Agent Office 窗口里显示的地址填；填错了音箱就连不上电脑","maxBytes":128},{"name":"rec_secs","env":"AGENT_REC_SECS","label":"最长录音时长（秒，留空=不限；两项都留空时默认限 120 秒）","type":"number","min":0,"format":"integer","placeholder":"留空=不限，停录仍按静音那栏走"},{"name":"silence_secs","env":"AGENT_SILENCE_SECS","label":"静音停录秒数（秒，留空=不停；两项都留空时默认 3 秒）","type":"number","min":0,"format":"integer","default":"3","placeholder":"说完后静默几秒停录"},{"name":"end_word","env":"AGENT_END_WORD","label":"结束词（说完任务后说这个词，音箱就停录）","type":"text","format":"words","default":"说完了","maxBytes":32,"placeholder":"留空=用“说完了”"},{"name":"listen_only","env":"AGENT_LISTEN_ONLY","label":"只听回报，不录音（勾上后只念电脑上做完的任务回报，不录你的话）","type":"checkbox","default":"false"},{"name":"official_wake","label":"小爱通道词（对小爱说这个词叫出小黑；留空=关闭）","type":"text","format":"aliases","default":"小黑出来,叫小黑干活","maxBytes":240,"placeholder":"多个词用逗号隔开，例如：小黑出来,叫小黑干活"},{"name":"cloud_api_key","env":"AGENT_CLOUD_API_KEY","label":"云端 Key（已保存会显示为 ••••••）","type":"password","placeholder":"有 •••••• 表示已保存；填新 Key 替换，留空保留原值；从未存过时留空=全部走本地","maxBytes":256},{"name":"cloud_base_url","env":"AGENT_CLOUD_BASE_URL","label":"云端地址（发 Key 那家服务商的网址，有 Key 才填）","type":"text","placeholder":"填发 Key 那家服务商给你的地址，别填别家的；没 Key 就留空","maxBytes":128},{"name":"cloud_llm_model_pick","env":"AGENT_CLOUD_LLM_MODEL_PICK","label":"大模型（听懂你要做什么、选哪个窗口干活；先点“检测可用模型”再选）","type":"select","dynamic":true,"default":"deepseek-flash","options":["deepseek-flash"],"maxBytes":128},{"name":"asr_hotwords","env":"AGENT_ASR_HOTWORDS","label":"语音热词（容易听错的名字、人名、产品名，逗号分隔）","type":"text","default":"云端,克劳德,Claude Code,豆包,小智,Codex,GPT","maxBytes":512,"placeholder":"一次别加太多，词越多越容易在相近词里挑错；留空=不用热词"},{"name":"say_no_progress","env":"AGENT_SAY_NO_PROGRESS","label":"只听回报、没有新进展时说的话","type":"text","default":"暂时没有新的进展。","maxBytes":256,"placeholder":"留空=不说，保持安静"},{"name":"say_please_speak","env":"AGENT_SAY_PLEASE_SPEAK","label":"每轮录音前提示说的话","type":"text","default":"请讲","maxBytes":256,"placeholder":"留空=不说，直接录音"},{"name":"say_bridge_vague_ask","env":"AGENT_SAY_BRIDGE_VAGUE_ASK","label":"话没说明白时反问的话","type":"text","default":"你说的那个是指什么？能再说具体一点吗？","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_intent_ask","env":"AGENT_SAY_BRIDGE_INTENT_ASK","label":"分不清查进度还是做事时反问的话","type":"text","default":"你是想查所有任务的进度，还是要我帮你做一件具体的事？","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_no_target","env":"AGENT_SAY_BRIDGE_NO_TARGET","label":"没选目标窗口时提醒的话","type":"text","default":"请先在插件里点 🎯 选一个目标窗口，选好再跟我说要做什么。","maxBytes":256,"placeholder":"留空=让智能体现场说一句"},{"name":"say_bridge_no_tasks","env":"AGENT_SAY_BRIDGE_NO_TASKS","label":"查进度、一个任务都没有时说的话","type":"text","default":"现在没有正在跑的任务。","maxBytes":256,"placeholder":"留空=让智能体现场说一句"}],"actions":[{"id":"load","label":"读取配置","fields":[]},{"id":"save","label":"保存","fields":["bridge_url","rec_secs","silence_secs","end_word","listen_only","official_wake","cloud_api_key","cloud_base_url","cloud_llm_model_pick","asr_hotwords","say_no_progress","say_please_speak","say_bridge_vague_ask","say_bridge_intent_ask","say_bridge_no_target","say_bridge_no_tasks"]},{"id":"detect_models","label":"检测可用模型","fields":["bridge_url","cloud_api_key","cloud_base_url"]}]}
 # LX06-EXTENSION-END
-# LX06-RELEASE: LibreVox-Agent-Office-0.2.79
+# LX06-RELEASE: LibreVox-Agent-Office-0.2.88
 
 # 注意：这里故意不用 set -u。常驻脚本绝不能因为一个没设的变量就整个退出
 # （之前 --web-action 与 --agent-run 里就有这种死法：trap 展开未设变量
@@ -41,7 +45,10 @@ LIS_URL_FILE=/data/lx06/agent-office/bridge_url
 LIS_PIDFILE=/tmp/broadcast-listener.pid
 LIS_FOUND=/tmp/bridge-found.txt
 
-log() { mkdir -p /data/lx06/logs; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+# 日志轮转（0.2.88）：照小智 xz_watch.sh 的做法，agent-office.log 超 60000
+# 字节就 mv 成 .1 再写新行（只留一份旧日志）；wc/mv 都是现成的，不引新依赖。
+# 变量叫 _log_s，不跟别处共用 _s 的函数抢名字。
+log() { mkdir -p /data/lx06/logs; _log_s=$(wc -c 2>/dev/null < "$LOG"); case "$_log_s" in ''|*[!0-9]*) _log_s=0;; esac; [ "$_log_s" -gt 60000 ] && mv -f "$LOG" "$LOG.1"; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 # 录音文件上限：keeper 给每个 job 设 RLIMIT_FSIZE=262144（256KB），录音 8.2 秒就截断。
 # 脚本以 root 运行，keeper 未删权限，可自己把上限提到 1MB（约 33 秒）。
 # （2026-12-02 chong 定：先测安静环境；VAD/推流等有真实需求再做。）
@@ -69,6 +76,32 @@ keeper_locked() {
         fi
     fi
     return 1
+}
+
+# 录音提示灯（0.2.84）：录音时灯环亮、录完就灭，让用户一眼就知道麦
+# 到底有没有在录。只走官方控灯入口 /bin/show_led、/bin/shut_led
+# （调 ledd 的 ubus 接口，ledd 自己管灯的当前图案与恢复），不直接写
+# sysfs、不抢灯的控制权；没有 show_led 的机器上静默跳过。
+# 颜色：L=9 是灯环 12 颗全亮的红橙色（255,18,0，静态单帧），跟官方
+# 小爱听的白弧（L=1）、想的白呼吸（L=2）、麦克风静音的粉（L=7）都
+# 分得开；系统里没有任何组件在用 L=9，need_store=0（跟唤醒灯一样是
+# 瞬态，不留在 ledd 的 stored 列表里），shut 后 ledd 自动恢复之前的灯态。
+# _LED_ON 是状态旗：灭灯只在亮过时调一次，trap 里重复灭灯也不多调 ubus。
+LED_SHOW=9
+_LED_ON=0
+led_on() {
+    [ "$_LED_ON" = "1" ] && return 0
+    command -v show_led >/dev/null 2>&1 || return 0
+    show_led "$LED_SHOW" >/dev/null 2>&1 || true
+    _LED_ON=1
+    log '录音灯亮（L=9 红橙色）'
+}
+led_off() {
+    [ "$_LED_ON" = "1" ] || return 0
+    _LED_ON=0
+    command -v shut_led >/dev/null 2>&1 || return 0
+    shut_led "$LED_SHOW" >/dev/null 2>&1 || true
+    log '录音灯灭'
 }
 
 # 单次语音还剩多少秒（420 秒预算）；没表就返回很大的数（不限）。
@@ -227,12 +260,26 @@ log_rec_peak_debug() {
     log "录音峰值诊断：od=${_od:-空} hexdump=${_hx:-空}"
 }
 
+# 读数器诊断文件轮转（0.2.88）：每轮录完拷一份 rec-时间戳.err 到 logs，
+# 以前只加不减（两天攒了 47 个）；现在只留最近 10 个，跟 recs/*.raw 同数，
+# 超出的删最旧的（文件名按时间戳排，ls 首个就是最旧的，跟 archive_rec 同款）。
+prune_rec_err() {
+    _re_count=$(ls /data/lx06/logs/rec-*.err 2>/dev/null | wc -l | tr -d ' ')
+    case "$_re_count" in ''|*[!0-9]*) _re_count=0;; esac
+    while [ "$_re_count" -gt 10 ]; do
+        _re_old=$(ls /data/lx06/logs/rec-*.err 2>/dev/null | head -n 1)
+        [ -n "$_re_old" ] || break
+        rm -f "$_re_old" 2>/dev/null
+        _re_count=$((_re_count - 1))
+    done
+}
+
 # 录音每轮留底（0.2.68）：每轮录音按时间戳存一份到 /data/lx06/agent-office/recs/
 # （rec-YYYYMMDD-HHMMSS.raw），只留最近 10 轮，超出的删最旧的；last-rec.raw
 # 仍保留为最新一轮的副本（现有读它的地方不断）。2026-12-01 第 1 轮的
 # 262144 字节录音就是被第 2 轮覆盖丢了，事后没法再验证——留底就是补这个缺口。
 # 每轮最多约 1MB（约 33 秒），10 轮满打满算约 10MB，/data 放得下。
-# $1=录音文件（raw 或回退的 wav，原样存）。写失败不阻塞语音，只记日志。
+# $1=录音文件（tap 的裸 raw，原样存）。写失败不阻塞语音，只记日志。
 # 同一秒内录了两轮时文件名加 -2、-3，不覆盖。
 archive_rec() {
     _ar_src=$1
@@ -276,11 +323,14 @@ archive_rec() {
 # 整段里有过人声（比如只在最初 0.5 秒说了一个字）也算开口过，别误切。
 # 开口后逻辑不动：仍是连续 SILENCE_SECS 秒低于 2500 才停。
 # 静音秒数×2 次采样才停：用户语速/指令不一、可能说两遍中间隔几秒，1.5 秒太短会截断。
+# 0.2.80：早停窗口可调（$4，缺省 4 次=2 秒）。续轮（反问/跟进后）用户刚听完
+# 问题或汇报、要想一下才开口，2 秒就掐会误判成“没听到”；续轮用 12 次=6 秒，
+# 第一轮仍是 2 秒（刚唤醒、用户已经准备好要说）。
 wait_rec_done() {
     _rp=$1; _rf=$2; _rs=${3:-0}
     _stop_reason="到时"
     _spoken=0; _quiet=0; _elapsed=0; _pre_quiet=0
-    _early_stop_need=4
+    _early_stop_need=${4:-4}
     _silence_secs=${SILENCE_SECS:-3}
     _secs=${SECS:-120}
     _quiet_need=$((_silence_secs * 2))
@@ -316,7 +366,8 @@ wait_rec_done() {
 }
 
 # ---- 监听模式 ----
-lis_log() { mkdir -p /data/lx06/logs 2>/dev/null; printf '%s [broadcast-listener] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LIS_LOG" 2>/dev/null || true; }
+# broadcast-listener.log 也轮转（0.2.88）：跟 log() 同款，超 60000 字节就 mv 成 .1。
+lis_log() { mkdir -p /data/lx06/logs 2>/dev/null; _log_s=$(wc -c 2>/dev/null < "$LIS_LOG"); case "$_log_s" in ''|*[!0-9]*) _log_s=0;; esac; [ "$_log_s" -gt 60000 ] && mv -f "$LIS_LOG" "$LIS_LOG.1"; printf '%s [broadcast-listener] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LIS_LOG" 2>/dev/null || true; }
 
 # 扫本网段找桥（DHCP 换 IP 后自愈）：拿音箱自己的 IP 推出网段，
 # 并行探 8090/health，找到就写回共享文件。只在存的地址连不上时才跑。
@@ -497,7 +548,7 @@ run_listener() {
     done
 }
 
-# _filter_json JSON -> 同样的 JSON，但 values 对象里只留当前 15 个声明字段。
+# _filter_json JSON -> 同样的 JSON，但 values 对象里只留当前 16 个声明字段。
 # 所有值都是字符串（Web88 协议规定）；用 awk 按 JSON 分词，\" 与 \\ 都正确处理。
 # 用途：load 返回前、save 保存前过滤，丢掉改字段名后留下的旧键，
 # 旧键再也不会触发 Web88 的“保留字段”警告。
@@ -516,7 +567,7 @@ _filter_json() {
         return j
     }
     BEGIN {
-        n = split("bridge_url rec_secs silence_secs end_word listen_only official_wake cloud_api_key cloud_base_url cloud_llm_model_pick say_no_progress say_please_speak say_bridge_vague_ask say_bridge_intent_ask say_bridge_no_target say_bridge_no_tasks", keep)
+        n = split("bridge_url rec_secs silence_secs end_word listen_only official_wake cloud_api_key cloud_base_url cloud_llm_model_pick asr_hotwords say_no_progress say_please_speak say_bridge_vague_ask say_bridge_intent_ask say_bridge_no_target say_bridge_no_tasks", keep)
         for (i = 1; i <= n; i++) allowed[keep[i]] = 1
     }
     {
@@ -577,6 +628,170 @@ _filter_json() {
     }'
 }
 
+# 云端 Key 的掩码 / 保留逻辑（0.2.83：Web88 不回填 password 栏，load 回来的
+# 真 Key 永远填不进输入框，用户就看不到 Key 存没存。以后 load 一律只回掩码，
+# save 收到掩码或空就保留已存的 Key，完整 Key 只存在音箱配置库里、从不回显）。
+# _mask_api_key JSON -> 同样的 JSON，但 values 里的 cloud_api_key 换成掩码：
+# 有 Key 且长度>4 时为“••••”+ 末 4 位（看得出存的是哪个 Key）；长度<=4 时
+# 为固定 8 个圆点（不泄露短 Key 内容）；空 Key 仍返回空。
+# _set_api_key JSON 新 Key -> 同样的 JSON，但 cloud_api_key 换成新 Key
+# （values 里本来没有该字段时补一个；新 Key 为空就是清空）。
+# _saved_api_key -> 已保存的 cloud_api_key，没有或读不到就返回空。
+# 掩码只做显示用：Key 本身是 ASCII，awk 按字节取末 4 位没问题；• 是
+# UTF-8 三字节字符，只出现在掩码里、从不写进配置库。
+_saved_api_key() {
+    _s=""
+    if [ -x "$SETTINGS" ]; then
+        _s=$("$SETTINGS" show "$0" 2>/dev/null | sed -n 's/.*"cloud_api_key":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    fi
+    printf '%s' "$_s"
+}
+
+_mask_api_key() {
+    printf '%s' "${1:-}" | tr -d '\n\r' | awk '
+    function pstr(s, i,    j, c) {
+        PRAW = ""
+        j = i + 1
+        while (j <= length(s)) {
+            c = substr(s, j, 1)
+            if (c == "\\") { PRAW = PRAW substr(s, j, 2); j += 2; continue }
+            if (c == "\"") return j
+            PRAW = PRAW c
+            j++
+        }
+        return j
+    }
+    function mask(v,    n, tail, e, k, ch) {
+        n = length(v)
+        if (n == 0) return ""
+        if (n <= 4) return "••••••••"
+        tail = substr(v, n - 3)
+        e = ""
+        for (k = 1; k <= length(tail); k++) {
+            ch = substr(tail, k, 1)
+            if (ch == "\\") e = e "\\\\"
+            else if (ch == "\"") e = e "\\\""
+            else e = e ch
+        }
+        return "••••" e
+    }
+    {
+        s = $0
+        len = length(s)
+        out = ""
+        i = 1
+        while (i <= len) {
+            c = substr(s, i, 1)
+            if (c == "\"") {
+                e = pstr(s, i)
+                key = PRAW
+                out = out substr(s, i, e - i + 1)
+                i = e + 1
+                if (key == "cloud_api_key") {
+                    while (i <= len && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) i++
+                    if (i <= len && substr(s, i, 1) == ":") {
+                        out = out ":"
+                        i++
+                        while (i <= len && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) i++
+                        if (i <= len && substr(s, i, 1) == "\"") {
+                            e2 = pstr(s, i)
+                            out = out "\"" mask(PRAW) "\""
+                            i = e2 + 1
+                        }
+                    }
+                }
+                continue
+            }
+            out = out c
+            i++
+        }
+        print out
+    }'
+}
+
+_set_api_key() {
+    _sj="${1:-}"
+    _sk="${2:-}"
+    printf '%s' "$_sj" | tr -d '\n\r' | NEWKEY="$_sk" awk '
+    function pstr(s, i,    j, c) {
+        PRAW = ""
+        j = i + 1
+        while (j <= length(s)) {
+            c = substr(s, j, 1)
+            if (c == "\\") { PRAW = PRAW substr(s, j, 2); j += 2; continue }
+            if (c == "\"") return j
+            PRAW = PRAW c
+            j++
+        }
+        return j
+    }
+    function esc(s,    e, k, ch) {
+        e = ""
+        for (k = 1; k <= length(s); k++) {
+            ch = substr(s, k, 1)
+            if (ch == "\\") e = e "\\\\"
+            else if (ch == "\"") e = e "\\\""
+            else e = e ch
+        }
+        return e
+    }
+    {
+        s = $0
+        len = length(s)
+        out = ""
+        i = 1
+        found = 0
+        vopen = 0
+        vempty = 0
+        evb = 0
+        newesc = esc(ENVIRON["NEWKEY"])
+        while (i <= len) {
+            c = substr(s, i, 1)
+            if (c == "\"") {
+                e = pstr(s, i)
+                key = PRAW
+                out = out substr(s, i, e - i + 1)
+                i = e + 1
+                if (key == "values") evb = 1
+                else evb = 0
+                if (key == "cloud_api_key") {
+                    while (i <= len && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) i++
+                    if (i <= len && substr(s, i, 1) == ":") {
+                        out = out ":"
+                        i++
+                        while (i <= len && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) i++
+                        if (i <= len && substr(s, i, 1) == "\"") {
+                            e2 = pstr(s, i)
+                            out = out "\"" newesc "\""
+                            i = e2 + 1
+                            found = 1
+                        }
+                    }
+                }
+                continue
+            }
+            out = out c
+            if (c == " " || c == "\t" || c == ":") {
+                # values 后只跟空格/冒号时，仍在等它后面的 {，别清 evb
+            } else {
+                if (c == "{" && evb) {
+                    vopen = length(out)
+                    j = i + 1
+                    while (j <= len && (substr(s, j, 1) == " " || substr(s, j, 1) == "\t")) j++
+                    if (j <= len && substr(s, j, 1) == "}") vempty = 1
+                }
+                evb = 0
+            }
+            i++
+        }
+        if (!found && vopen > 0) {
+            if (vempty) out = substr(out, 1, vopen) "\"cloud_api_key\":\"" newesc "\"" substr(out, vopen + 1)
+            else out = substr(out, 1, vopen) "\"cloud_api_key\":\"" newesc "\"" "," substr(out, vopen + 1)
+        }
+        print out
+    }'
+}
+
 # Web88“检测可用模型”action：读 stdin 的 action 请求，拿桥地址、key、
 # 地址去调桥的 GET /cloud_models，把能听语音的模型拼成 options 事件。
 # 只输出一行 JSON 事件给 webd（由它合并进下拉目录）；调桥失败或没有
@@ -586,6 +801,11 @@ detect_models() {
     _bridge=$(printf '%s' "$_in" | sed -n 's/.*"bridge_url":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     _key=$(printf '%s' "$_in" | sed -n 's/.*"cloud_api_key":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     _base=$(printf '%s' "$_in" | sed -n 's/.*"cloud_base_url":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    # 0.2.83：load 回的是掩码，点“检测可用模型”时表单里也是掩码；
+    # 掩码不是真 Key，拿它去调桥只会鉴权失败，换成已保存的真 Key 再调。
+    case "$_key" in
+        "•"*) _key=$(_saved_api_key) ;;
+    esac
     _bridge=$(printf '%s' "$_bridge" | tr -d ' \t\r\n' | sed 's|/*$||')
     _bhost=$(_url_host "$_bridge")
     log "检测可用模型：开始（桥：$_bhost）"
@@ -677,6 +897,28 @@ save_with_pick() {
     # 不用 exec：存配置的工具一旦报错，exec 会让整个 action 非 0 退出，
     # keeper 会当成脚本异常退出。工具坏了就报一句人话、退 0。
     _in_f=$(_filter_json "$_in")
+    # 0.2.83：Web88 不回填 password 栏，load 回的是掩码（••••+末 4 位）。
+    # 提交上来的 Key 是掩码、空、或字段根本没出现，都当“用户没动它”，
+    # 换成已保存的 Key 再存；只有提交了新的真 Key 才存新的。
+    # 这样“打开弹窗→什么都不改→点保存”不会把 Key 洗掉。
+    _sub=$(printf '%s' "$_in_f" | sed -n 's/.*"cloud_api_key":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    _keep=0
+    case "$_in_f" in
+        *'"cloud_api_key"'*) ;;
+        *) _keep=1 ;;
+    esac
+    if [ "$_keep" -eq 0 ]; then
+        if [ -z "$_sub" ]; then
+            _keep=1
+        else
+            case "$_sub" in
+                "•"*) _keep=1 ;;
+            esac
+        fi
+    fi
+    if [ "$_keep" -eq 1 ]; then
+        _in_f=$(_set_api_key "$_in_f" "$(_saved_api_key)")
+    fi
     if [ -x "$SETTINGS" ]; then
         if printf '%s' "$_in_f" | "$SETTINGS" save "$0" 2>/dev/null; then
             log "保存配置：完成"
@@ -701,6 +943,7 @@ case "${1:-}:${2:-}" in
                 _lv=$("$SETTINGS" show "$0" 2>/dev/null)
             fi
             _lv=$(_filter_json "$_lv")
+            _lv=$(_mask_api_key "$_lv")
             _lv1=$(printf '%s' "$_lv" | tr -d '\n\r' | sed 's/[[:space:]]*$//')
             case "$_lv1" in
                 *'}') printf '%s\n' "${_lv1%\}}"' ,"message":"音箱管家锁死了，请点 Web88 首页的“解除安全模式”按钮，解开后再试。"}' ;;
@@ -711,7 +954,7 @@ case "${1:-}:${2:-}" in
         if [ -x "$SETTINGS" ]; then
             _lv=$("$SETTINGS" show "$0" 2>/dev/null)
             if [ -n "$_lv" ]; then
-                printf '%s\n' "$(_filter_json "$_lv")"
+                printf '%s\n' "$(_mask_api_key "$(_filter_json "$_lv")")"
                 exit 0
             fi
             log "读取配置：失败（存配置的工具报错）"
@@ -738,8 +981,8 @@ case "${1:-}:${2:-}" in
         if [ -x "$SETTINGS" ]; then
             "$SETTINGS" forget "$0" 2>/dev/null || log "卸载：忘记配置失败（不影响卸载）"
         fi
-        rm -rf "$BASE" "$LOG" "$LOCK"
-        rm -f "$LIS_LOG" "$LIS_PIDFILE" /tmp/broadcast-one.txt "$LIS_FOUND"
+        rm -rf "$BASE" "$LOG" "$LOG.1" "$LOCK"
+        rm -f "$LIS_LOG" "$LIS_LOG.1" "$LIS_PIDFILE" /tmp/broadcast-one.txt "$LIS_FOUND"
         exit 0;;
     --wakeup:*)
         [ "$#" -eq 2 ] && [ -n "$2" ] || exit 0
@@ -767,8 +1010,8 @@ if [ "${1:-}" = --agent-run ]; then
     LISTEN_ONLY="${AGENT_LISTEN_ONLY:-false}"
     CLOUD_API_KEY="${AGENT_CLOUD_API_KEY:-}"
     CLOUD_BASE_URL="${AGENT_CLOUD_BASE_URL:-}"
-    # 云端识别只是本地失败时的备用，固定用 qwen3.8-omni-flash，不占配置位。
-    CLOUD_ASR_MODEL="qwen3.8-omni-flash"
+    # 0.2.81：云端识别模型固定 qwen3.8-omni-flash，由桥上的缺省值定，
+    # 脚本不再发 cloud_asr_model（一个值只留一个来源，免得两边不同步）。
     # 大模型只认下拉那一个字段。
     CLOUD_LLM_MODEL="${AGENT_CLOUD_LLM_MODEL_PICK:-deepseek-flash}"
     # 0.2.71：6 句对话体验类可在 Web88 里改（extension JSON，say_* 字段）：
@@ -804,7 +1047,7 @@ if [ "${1:-}" = --agent-run ]; then
         SILENCE_SECS=3; SECS=120
         log '两项都未设，用缺省静音 3 秒、限时 120 秒'
     fi
-    REC=/tmp/agent-in.wav
+    REC=/tmp/agent-in.raw
     OUT=/tmp/agent-out.txt
     HDR=/tmp/agent-hdr.txt
     # 上一轮还在跑（锁在）时，别再开一轮：直接告诉用户正忙就退，
@@ -821,7 +1064,7 @@ if [ "${1:-}" = --agent-run ]; then
     # 锁还清不掉。先设空串，trap 里再用 ${:-} 兜底。
     RECERR=""; RAW=""; READY=""
     touch "$LOCK"
-    trap 'rm -f "$LOCK" "$REC" "$OUT" "$HDR" "${RECERR:-}" "${RAW:-}" "${READY:-}"' 0
+    trap 'led_off; rm -f "$LOCK" "$REC" "$OUT" "$HDR" "${RECERR:-}" "${RAW:-}" "${READY:-}"' 0
     trap 'exit 0' 1 2 15
     # 只听回报模式：不录音，只取桥上已排队的进度回报念出来。某些任务必须
     # 回电脑前人工处理，这种场景就不录音，只听 agent 说到哪了。
@@ -852,7 +1095,11 @@ if [ "${1:-}" = --agent-run ]; then
     # 唤醒后只说“请讲”再录音。播报只走常驻监听（每 5 秒取 /pending/one），
     # 监听在 busy 锁存在时不抢念（见 run_listener），不会丢、不会插话。
     ROUND=1
-    while [ "$ROUND" -le 3 ]; do
+    _PREV_PHASE=""
+    # 0.2.80：轮次上限 3 → 6。personal agent 会留会话（汇报后跟进、
+    # 追问直到明确），一轮任务 + 跟进 + 再派活很容易超过 3 轮；7 分钟
+    # 总保护还在（上面 _left 那段），不会无限聊下去。
+    while [ "$ROUND" -le 6 ]; do
         # 7 分钟保护：剩得少就别开新一轮了，干净退出（退 0，锁会清掉）。
         _left
         if [ "$_remain" -lt 90 ]; then
@@ -871,14 +1118,28 @@ if [ "${1:-}" = --agent-run ]; then
             SECS=$_cap
         fi
         [ "$SECS" -ne "$_old_secs" ] && log "本轮录音上限收到 7 分钟保护：${SECS} 秒"
-        # 每轮录音前先说一声“请讲”，让用户知道什么时候该开口（0.2.42 曾
+        # 每轮录音前先说一声，让用户知道什么时候该开口（0.2.42 曾
         # 删掉，用户反对：没有这句他不确定音箱是否正在录音，0.2.47 加回）。
         # 0.2.69 保留：唤醒后必须有个开口提示，这是唯一一句保留的固定话。
-        # say() 会真等 TTS 播完才返回（0.2.47 起查播放状态），所以“请讲”
-        # 念完后才开始录，不会把这两个字录进去。第一轮和反问后的续轮都说。
-        say "${AGENT_SAY_PLEASE_SPEAK-请讲}"
-        # 录音走 DB-C 的 processed-mic-read（与小智/豆包同一路），不用裸 arecord：
-        # LX06 上它是 VPM 处理后音频的 tap，OH2P 上它是 arecord+micboost 垫片，
+        # say() 会真等 TTS 播完才返回（0.2.47 起查播放状态），所以提示
+        # 念完后才开始录，不会把这两个字录进去。
+        # 0.2.80：第一轮说用户配的提示（默认“请讲”）；续轮（反问/跟进后）
+        # 说“请讲，我在听”——比 2 字的“请讲”更长、更明确，用户一听就知
+        # 道麦已经开了在等他回答，不会跟上一句问题混在一起。
+        # 0.2.81：续轮也用用户配的提示（有就用，没配/留空才用“请讲，我在听”）——
+        # 提示语只在 Web88 里那一个位置调；反问后有没有在录音是最关键的
+        # 反馈，不能留空，所以留空时不说空话、改说这句。
+        if [ "$ROUND" -ge 2 ]; then
+            say "${AGENT_SAY_PLEASE_SPEAK:-请讲，我在听}"
+        else
+            say "${AGENT_SAY_PLEASE_SPEAK-请讲}"
+        fi
+        # 0.2.80：续轮早停窗口 6 秒（第一轮 2 秒）。续轮用户刚听完问题
+        # 或汇报、要想一下才开口，2 秒就掐会误判成“没听到”；6 秒够想一想，
+        # 真不说话再停。第一轮仍是 2 秒（刚唤醒、用户已经准备好要说）。
+        if [ "$ROUND" -ge 2 ]; then _early_need=12; else _early_need=4; fi
+        # 录音只走 tap（DB-C 的 processed-mic-read，与小智/豆包同一路），不用 arecord：
+        # LX06 上它是 VPM 处理后音频的 tap，OH2P 上它是 bypass tap 的音频流，
         # 输出裸 S16_LE 16kHz 单声道 PCM（无 WAV 头，桥已兼容裸 PCM）。
         # 后台跑、等 ready 文件确认真的在录；开口后静音 3 秒或到时才停，
         # 没开口 2 秒就早停（0.2.68，见 wait_rec_done）；
@@ -900,33 +1161,21 @@ if [ "${1:-}" = --agent-run ]; then
             fi
         fi
         if [ -z "$RECPID" ]; then
-            # processed-mic-read 不可用或未就绪，回退到 arecord（WAV 直出）。
-            # 后台跑 + 同一套静音自动停（WAV 头 44 字节，算峰值时跳过）。
-            log '回退到 arecord 录音'
-            arecord -D micboost -f S16_LE -r 16000 -c 1 -t wav -q "$REC" 2>"$RECERR" &
-            RECPID=$!
-            sleep 0.5
-            if ! kill -0 "$RECPID" 2>/dev/null; then
-                log "arecord micboost 失败：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
-                arecord -f S16_LE -r 16000 -c 1 -t wav -q "$REC" 2>"$RECERR" &
-                RECPID=$!
-                sleep 0.5
-                if ! kill -0 "$RECPID" 2>/dev/null; then
-                    log "arecord 默认设备失败：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
-                    log '录音失败'; say '录音失败，音箱麦克风没反应，请重启音箱再试。'; exit 0
-                fi
-            fi
-            wait_rec_done "$RECPID" "$REC" 44
-            [ "$_stop_reason" = "进程退出" ] && log "arecord 中途退出：$(head -c 200 "$RECERR" 2>/dev/null | tr '\n\r' '  ')"
-            _sz=$(ls -l "$REC" 2>/dev/null | awk '{print $5}')
-            log "录音完成：${_sz:-0} 字节（${_stop_reason}）"
-            log_rec_peak "$REC" 44
-            [ -n "$_sz" ] && [ "$_sz" -gt 1000 ] || { log '录音失败：无音频数据'; say '录音里没有声音，请靠近一点再说。'; exit 0; }
+            # 0.2.81：录音只走 tap，不再回退 arecord。读数器没起来就是
+            # tap 投递失败，明确报错、不静默换路（换路会掩盖 tap 的问题，
+            # 录到的也不是官方处理过的音频）。
+            log '录音失败：tap 读数器没起来（processed-mic-read 不可用或 5 秒未就绪）'
+            say '录音失败，读不到麦克风音频，请重启音箱再试。'
+            exit 0
         else
-            wait_rec_done "$RECPID" "$RAW" 0
+            # 0.2.84：录音确认在跑才亮灯，停录就灭；灯只亮录音这一段。
+            led_on
+            wait_rec_done "$RECPID" "$RAW" 0 "$_early_need"
+            led_off
             _sz=$(ls -l "$RAW" 2>/dev/null | awk '{print $5}')
             log "录音完成：raw ${_sz:-0} 字节（${_stop_reason}）"
             cp -f "$RECERR" "/data/lx06/logs/rec-$(date +%Y%m%d-%H%M%S).err" 2>/dev/null
+            prune_rec_err
             log_rec_peak "$RAW" 0
             [ -n "$_sz" ] && [ "$_sz" -gt 1000 ] || { log '录音失败：无音频数据'; say '录音里没有声音，请靠近一点再说。'; exit 0; }
             REC="$RAW"
@@ -939,7 +1188,13 @@ if [ "${1:-}" = --agent-run ]; then
         # 第 1 轮就是这样）。直接告诉用户没听到，本轮到此结束，
         # 等用户重新唤醒再说；反问后的续轮静音也一样处理。
         if [ "$_stop_reason" = "静音早停" ]; then
-            log '静音轮次：2 秒内没听到人声，不发给模型转写'
+            # 0.2.80：跟进轮次静音 = 用户没再说话、会话到此结束，安静退出，
+            # 不要念“没听到你说话”（那是反问轮才需要的提示）。
+            if [ "$_PREV_PHASE" = "followup" ]; then
+                log '跟进轮次静音：用户没再说话，安静结束'
+                break
+            fi
+            log '静音轮次：没听到人声，不发给模型转写'
             say '没听到你说话，请再试一次。'
             break
         fi
@@ -955,7 +1210,7 @@ if [ "${1:-}" = --agent-run ]; then
         fi
         _cm=300
         [ "$_remain" -lt 300 ] && _cm=$_remain
-        curl -fsS --connect-timeout 10 -m "$_cm" -D "$HDR" -F "audio=@$REC" -F "end_word=$ENDW" -F "cloud_api_key=$CLOUD_API_KEY" -F "cloud_base_url=$CLOUD_BASE_URL" -F "cloud_asr_model=$CLOUD_ASR_MODEL" -F "cloud_intent_model=$CLOUD_LLM_MODEL" -F "round=$ROUND" -F "say_vague_ask=${AGENT_SAY_BRIDGE_VAGUE_ASK-你说的那个是指什么？能再说具体一点吗？}" -F "say_intent_ask=${AGENT_SAY_BRIDGE_INTENT_ASK-你是想查所有任务的进度，还是要我帮你做一件具体的事？}" -F "say_no_target=${AGENT_SAY_BRIDGE_NO_TARGET-请先在插件里点 🎯 选一个目标窗口，选好再跟我说要做什么。}" -F "say_no_tasks=${AGENT_SAY_BRIDGE_NO_TASKS-现在没有正在跑的任务。}" "$URL/voice" -o "$OUT" 2>/dev/null
+        curl -fsS --connect-timeout 10 -m "$_cm" -D "$HDR" -F "audio=@$REC" -F "end_word=$ENDW" -F "cloud_api_key=$CLOUD_API_KEY" -F "cloud_base_url=$CLOUD_BASE_URL" -F "cloud_intent_model=$CLOUD_LLM_MODEL" -F "round=$ROUND" -F "say_vague_ask=${AGENT_SAY_BRIDGE_VAGUE_ASK-你说的那个是指什么？能再说具体一点吗？}" -F "say_intent_ask=${AGENT_SAY_BRIDGE_INTENT_ASK-你是想查所有任务的进度，还是要我帮你做一件具体的事？}" -F "say_no_target=${AGENT_SAY_BRIDGE_NO_TARGET-请先在插件里点 🎯 选一个目标窗口，选好再跟我说要做什么。}" -F "say_no_tasks=${AGENT_SAY_BRIDGE_NO_TASKS-现在没有正在跑的任务。}" -F "asr_hotwords=${AGENT_ASR_HOTWORDS-云端,克劳德,Claude Code,豆包,小智,Codex,GPT}" "$URL/voice" -o "$OUT" 2>/dev/null
         _vrc=$?
         if [ "$_vrc" -ne 0 ]; then
             log "桥没反应（桥：$(_url_host "$URL")，curl 返回 $_vrc），请确认电脑开着、Agent Office 在运行，桥地址要和电脑窗口里显示的一致"
@@ -970,10 +1225,13 @@ if [ "${1:-}" = --agent-run ]; then
         log "agent 回：$(cat "$OUT" | tr '\n\r' '  ')"
         # say() 会等 TTS 念完再返回，下一轮录音不会录到 agent 自己的声音。
         say "$(cat "$OUT")"
-        # agent 问问题时再录一轮（用户回答），否则结束。
-        [ "$PHASE" = "ask" ] || break
+        # agent 问问题（ask）或汇报完留会话（followup）时再录一轮，
+        # 否则结束。上一轮的 phase 记下来：下一轮静音时要分清是反问轮
+        # 还是跟进轮（跟进轮静音安静结束，不念“没听到你说话”）。
+        _PREV_PHASE="$PHASE"
+        [ "$PHASE" = "ask" ] || [ "$PHASE" = "followup" ] || break
         ROUND=$((ROUND + 1))
-        [ "$ROUND" -le 3 ] && log 'agent 在问问题，等你回答，再录一轮'
+        [ "$ROUND" -le 6 ] && log "agent 在等你回答（${PHASE}），再录一轮"
     done
     log '一轮完成'
     exit 0
